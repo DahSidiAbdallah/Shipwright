@@ -1,9 +1,10 @@
-// ---- Dah custom maps: illustrated pause maps, live Link arrow, Gold Skulltula counter ----
+// ---- Dah custom maps: illustrated pause maps, live Link arrow, region marker, collectible counters ----
 #include "dah_map_art.h"
 #include "soh/ResourceManagerHelpers.h"
 
 extern u8 gAreaGsFlags[];
 extern const char* digitTextures[];
+void DahMaps_GetHeartPieces(s32 gsIndex, s32* got, s32* total);
 
 static s32 DahMaps_PopCount(u32 v) {
     s32 c = 0;
@@ -24,21 +25,20 @@ static void DahMaps_SetVtx(Vtx* v, f32 x, f32 y, s16 s, s16 t) {
     v->v.cn[0] = v->v.cn[1] = v->v.cn[2] = v->v.cn[3] = 255;
 }
 
-// Textured quad in the current page's coordinate space (y grows upwards). top > bottom.
-static void DahMaps_TexQuad(GraphicsContext* gfxCtx, f32 left, f32 top, f32 right, f32 bottom, s16 texW, s16 texH) {
+// Emits a textured quad into *gfx (page coordinates, y up; top > bottom). Texture must already be loaded.
+static void DahMaps_TexQuad(GraphicsContext* gfxCtx, Gfx** gfx, f32 left, f32 top, f32 right, f32 bottom, s16 texW,
+                            s16 texH) {
     Vtx* v = Graph_Alloc(gfxCtx, 4 * sizeof(Vtx));
-    OPEN_DISPS(gfxCtx);
     DahMaps_SetVtx(&v[0], left, top, 0, 0);
     DahMaps_SetVtx(&v[1], right, top, texW << 5, 0);
     DahMaps_SetVtx(&v[2], left, bottom, 0, texH << 5);
     DahMaps_SetVtx(&v[3], right, bottom, texW << 5, texH << 5);
-    gSPVertex(POLY_OPA_DISP++, v, 4, 0);
-    gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
-    CLOSE_DISPS(gfxCtx);
+    gSPVertex((*gfx)++, v, 4, 0);
+    gSP1Quadrangle((*gfx)++, 0, 2, 3, 1, 0);
 }
 
-// Draws an arrow (dark outline + yellow fill) centred on (x, y) pointing along (dx, dy).
-static void DahMaps_DrawArrow(GraphicsContext* gfxCtx, f32 x, f32 y, f32 dx, f32 dy, f32 size, u8 alpha) {
+// Arrow (dark outline + yellow fill) centred on (x, y) pointing along (dx, dy).
+static void DahMaps_DrawArrow(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, f32 dx, f32 dy, f32 size, u8 alpha) {
     f32 len = sqrtf(dx * dx + dy * dy);
     if (len < 0.0001f) {
         dx = 0.0f;
@@ -55,91 +55,97 @@ static void DahMaps_DrawArrow(GraphicsContext* gfxCtx, f32 x, f32 y, f32 dx, f32
         DahMaps_SetVtx(&v[k * 3 + 1], x - dx * s * 0.7f + px * s * 0.75f, y - dy * s * 0.7f + py * s * 0.75f, 0, 0);
         DahMaps_SetVtx(&v[k * 3 + 2], x - dx * s * 0.7f - px * s * 0.75f, y - dy * s * 0.7f - py * s * 0.75f, 0, 0);
     }
-    OPEN_DISPS(gfxCtx);
-    gDPPipeSync(POLY_OPA_DISP++);
-    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
-    gSPVertex(POLY_OPA_DISP++, v, 6, 0);
-    gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 20, 12, 0, alpha);
-    gSP1Triangle(POLY_OPA_DISP++, 0, 1, 2, 0);
-    gDPPipeSync(POLY_OPA_DISP++);
-    gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 225, 40, alpha);
-    gSP1Triangle(POLY_OPA_DISP++, 3, 4, 5, 0);
-    gDPPipeSync(POLY_OPA_DISP++);
-    CLOSE_DISPS(gfxCtx);
+    gDPPipeSync((*gfx)++);
+    gDPSetCombineMode((*gfx)++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    gSPVertex((*gfx)++, v, 6, 0);
+    gDPSetPrimColor((*gfx)++, 0, 0, 20, 12, 0, alpha);
+    gSP1Triangle((*gfx)++, 0, 1, 2, 0);
+    gDPPipeSync((*gfx)++);
+    gDPSetPrimColor((*gfx)++, 0, 0, 255, 225, 40, alpha);
+    gSP1Triangle((*gfx)++, 3, 4, 5, 0);
+    gDPPipeSync((*gfx)++);
 }
 
-// Draws "got/total" with the HUD digit font. (x, top) = top-left. Returns the end x.
-static f32 DahMaps_DrawCounter(GraphicsContext* gfxCtx, f32 x, f32 top, s32 got, s32 total, u8 alpha) {
+// "got/total" in the HUD digit font, (x, top) = top-left.
+static void DahMaps_DrawCounter(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 top, s32 got, s32 total, u8 alpha) {
     const f32 dw = 6.0f, dh = 11.0f;
-    char buf[8];
+    s32 d[5];
     s32 n = 0;
-    if (got >= 10) buf[n++] = '0' + (got / 10) % 10;
-    buf[n++] = '0' + got % 10;
-    buf[n++] = '/';
-    if (total >= 10) buf[n++] = '0' + (total / 10) % 10;
-    buf[n++] = '0' + total % 10;
+    if (got >= 10) d[n++] = (got / 10) % 10;
+    d[n++] = got % 10;
+    d[n++] = -1; // slash
+    if (total >= 10) d[n++] = (total / 10) % 10;
+    d[n++] = total % 10;
 
-    OPEN_DISPS(gfxCtx);
     for (s32 pass = 0; pass < 2; pass++) {
         f32 cx = x + (pass == 0 ? 1.0f : 0.0f);
         f32 cy = top - (pass == 0 ? 1.0f : 0.0f);
-        gDPPipeSync(POLY_OPA_DISP++);
+        u8 r = 255, g = 255, b = 255;
         if (pass == 0) {
-            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 0, 0, 0, alpha);
+            r = g = b = 0;
         } else if (got >= total) {
-            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 215, 60, alpha);
-        } else {
-            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, alpha);
+            r = 255;
+            g = 215;
+            b = 60;
         }
         for (s32 i = 0; i < n; i++) {
-            if (buf[i] == '/') {
-                gDPSetCombineMode(POLY_OPA_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+            gDPPipeSync((*gfx)++);
+            gDPSetPrimColor((*gfx)++, 0, 0, r, g, b, alpha);
+            if (d[i] < 0) {
+                gDPSetCombineMode((*gfx)++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
                 Vtx* v = Graph_Alloc(gfxCtx, 4 * sizeof(Vtx));
                 DahMaps_SetVtx(&v[0], cx + 3.0f, cy - 1.0f, 0, 0);
                 DahMaps_SetVtx(&v[1], cx + 5.0f, cy - 1.0f, 0, 0);
                 DahMaps_SetVtx(&v[2], cx + 0.0f, cy - dh + 1.0f, 0, 0);
                 DahMaps_SetVtx(&v[3], cx + 2.0f, cy - dh + 1.0f, 0, 0);
-                gSPVertex(POLY_OPA_DISP++, v, 4, 0);
-                gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
-                cx += 6.0f;
-                continue;
+                gSPVertex((*gfx)++, v, 4, 0);
+                gSP1Quadrangle((*gfx)++, 0, 2, 3, 1, 0);
+            } else {
+                gDPSetCombineMode((*gfx)++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+                gDPLoadTextureBlock((*gfx)++, digitTextures[d[i]], G_IM_FMT_I, G_IM_SIZ_8b, 8, 16, 0,
+                                    G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
+                                    G_TX_NOLOD, G_TX_NOLOD);
+                DahMaps_TexQuad(gfxCtx, gfx, cx, cy, cx + dw, cy - dh, 8, 16);
             }
-            gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
-            gDPLoadTextureBlock(POLY_OPA_DISP++, digitTextures[buf[i] - '0'], G_IM_FMT_I, G_IM_SIZ_8b, 8, 16, 0,
-                                G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
-                                G_TX_NOLOD, G_TX_NOLOD);
-            CLOSE_DISPS(gfxCtx);
-            DahMaps_TexQuad(gfxCtx, cx, cy, cx + dw, cy - dh, 8, 16);
-            OPEN_DISPS(gfxCtx);
             cx += dw;
         }
-        if (pass == 1) x = cx;
     }
-    CLOSE_DISPS(gfxCtx);
-    return x;
 }
 
-// Skulltula icon + counter for a Gold Skulltula area index. Icon is dimmed until the area is complete.
-void DahMaps_DrawSkullCounter(GraphicsContext* gfxCtx, s32 gsIndex, f32 x, f32 top, u8 alpha) {
-    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) || gsIndex < 0 || gsIndex > 21) {
+static void DahMaps_DrawIconCounter(GraphicsContext* gfxCtx, Gfx** gfx, const char* icon, f32 x, f32 top, s32 got,
+                                    s32 total, u8 alpha) {
+    gDPPipeSync((*gfx)++);
+    gDPSetCombineMode((*gfx)++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    if (got >= total) {
+        gDPSetPrimColor((*gfx)++, 0, 0, 255, 255, 255, alpha);
+    } else {
+        gDPSetPrimColor((*gfx)++, 0, 0, 160, 160, 160, alpha);
+    }
+    gDPLoadTextureBlock((*gfx)++, icon, G_IM_FMT_RGBA, G_IM_SIZ_32b, 24, 24, 0, G_TX_NOMIRROR | G_TX_CLAMP,
+                        G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    DahMaps_TexQuad(gfxCtx, gfx, x, top, x + 14.0f, top - 14.0f, 24, 24);
+    DahMaps_DrawCounter(gfxCtx, gfx, x + 15.0f, top - 1.5f, got, total, alpha);
+}
+
+// Gold Skulltula + Piece of Heart counters for an area (index into gAreaGsFlags).
+// Skulltulas at (x, top); heart pieces at (hx, htop) when the area has any.
+void DahMaps_DrawAreaCounters(GraphicsContext* gfxCtx, Gfx** gfx, s32 gsIndex, f32 x, f32 top, f32 hx, f32 htop,
+                              u8 alpha) {
+    if (gsIndex < 0 || gsIndex > 21) {
         return;
     }
-    s32 total = DahMaps_PopCount(gAreaGsFlags[gsIndex]);
-    s32 got = DahMaps_PopCount(GET_GS_FLAGS(gsIndex) & gAreaGsFlags[gsIndex]);
-    OPEN_DISPS(gfxCtx);
-    gDPPipeSync(POLY_OPA_DISP++);
-    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
-    if (got >= total) {
-        gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, alpha);
-    } else {
-        gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 150, 150, 150, alpha);
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
+        s32 total = DahMaps_PopCount(gAreaGsFlags[gsIndex]);
+        s32 got = DahMaps_PopCount(GET_GS_FLAGS(gsIndex) & gAreaGsFlags[gsIndex]);
+        DahMaps_DrawIconCounter(gfxCtx, gfx, gQuestIconGoldSkulltulaTex, x, top, got, total, alpha);
     }
-    gDPLoadTextureBlock(POLY_OPA_DISP++, gQuestIconGoldSkulltulaTex, G_IM_FMT_RGBA, G_IM_SIZ_32b, 24, 24, 0,
-                        G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
-                        G_TX_NOLOD);
-    CLOSE_DISPS(gfxCtx);
-    DahMaps_TexQuad(gfxCtx, x, top, x + 14.0f, top - 14.0f, 24, 24);
-    DahMaps_DrawCounter(gfxCtx, x + 15.0f, top - 1.5f, got, total, alpha);
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
+        s32 got = 0, total = 0;
+        DahMaps_GetHeartPieces(gsIndex, &got, &total);
+        if (total > 0) {
+            DahMaps_DrawIconCounter(gfxCtx, gfx, gQuestIconHeartPieceTex, hx, htop, got, total, alpha);
+        }
+    }
 }
 
 static s32 DahMaps_ViewedFloor(void) {
@@ -153,7 +159,6 @@ static s32 DahMaps_ViewedFloor(void) {
     return -1;
 }
 
-// Corners of the dungeon map area on the pause page (from the original two map halves).
 static void DahMaps_MapRect(PauseContext* pauseCtx, f32* l, f32* t, f32* r, f32* b) {
     *l = pauseCtx->mapPageVtx[60].v.ob[0];
     *t = pauseCtx->mapPageVtx[60].v.ob[1];
@@ -161,7 +166,7 @@ static void DahMaps_MapRect(PauseContext* pauseCtx, f32* l, f32* t, f32* r, f32*
     *b = pauseCtx->mapPageVtx[62].v.ob[1];
 }
 
-// Draws the illustrated rooms of the floor being viewed. Returns true if anything replaced the original map.
+// Illustrated rooms of the floor being viewed. Returns true if it replaced the original map.
 static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 mi = gSaveContext.mapIndex;
@@ -180,13 +185,14 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
     pulse = (pulse + 1) % 60;
     u8 pulseVal = 215 + (u8)(40 * (pulse < 30 ? pulse : 60 - pulse) / 30);
 
+    OPEN_DISPS(gfxCtx);
     for (s32 i = 0; i < DAH_PAUSE_LAYER_COUNT; i++) {
         const DahPauseLayer* layer = &sDahPauseLayers[i];
         if (layer->mapIndex != mi || layer->floor != floor) {
             continue;
         }
         any = true;
-        bool seen = (visited & (1u << layer->room)) != 0;
+        bool seen = (layer->room < 32) && ((visited & (1u << layer->room)) != 0);
         if (!seen && !hasMap) {
             continue;
         }
@@ -194,7 +200,6 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
         if (inThisDungeon && layer->room == curRoom) {
             bright = pulseVal;
         }
-        OPEN_DISPS(gfxCtx);
         gDPPipeSync(POLY_OPA_DISP++);
         gDPSetTextureLUT(POLY_OPA_DISP++, G_TT_NONE);
         gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);
@@ -202,9 +207,9 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
         gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, bright, bright, bright, pauseCtx->alpha);
         gDPLoadTextureBlock_4b(POLY_OPA_DISP++, layer->tex, G_IM_FMT_I, 96, 85, 0, G_TX_NOMIRROR | G_TX_CLAMP,
                                G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
-        CLOSE_DISPS(gfxCtx);
-        DahMaps_TexQuad(gfxCtx, l, t, r, b, 96, 85);
+        DahMaps_TexQuad(gfxCtx, &POLY_OPA_DISP, l, t, r, b, 96, 85);
     }
+    CLOSE_DISPS(gfxCtx);
     return any;
 }
 
@@ -228,28 +233,32 @@ static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
     f32 sx = Math_SinS(player->actor.shape.rot.y), sz = Math_CosS(player->actor.shape.rot.y);
     f32 dx = xf[0] * sx * (r - l) / 96.0f;
     f32 dy = xf[2] * sz * (b - t) / 85.0f;
-    DahMaps_DrawArrow(gfxCtx, x, y, dx, dy, 3.5f, pauseCtx->alpha);
+    OPEN_DISPS(gfxCtx);
+    DahMaps_DrawArrow(gfxCtx, &POLY_OPA_DISP, x, y, dx, dy, 3.5f, pauseCtx->alpha);
+    CLOSE_DISPS(gfxCtx);
 }
 
-static void DahMaps_DrawWorldArrow(PlayState* play, GraphicsContext* gfxCtx, f32 boxX, f32 boxTop, f32 boxW,
-                                   f32 boxH) {
+// Link's face over the region he is currently in, on the overworld pause map.
+static void DahMaps_DrawWorldRegionMarker(PlayState* play, GraphicsContext* gfxCtx, f32 boxX, f32 boxTop, f32 boxW,
+                                          f32 boxH) {
     PauseContext* pauseCtx = &play->pauseCtx;
     if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
         return;
     }
-    if (play->sceneNum < SCENE_HYRULE_FIELD || play->sceneNum > SCENE_OUTSIDE_GANONS_CASTLE) {
-        return;
-    }
-    s32 idx = play->sceneNum - SCENE_HYRULE_FIELD;
-    const f32* bd = sDahOwBounds[idx];
-    Player* player = GET_PLAYER(play);
-    f32 u = (player->actor.world.pos.x - bd[0]) / (bd[2] - bd[0]);
-    f32 v = (player->actor.world.pos.z - bd[1]) / (bd[3] - bd[1]);
-    u = CLAMP(u, 0.0f, 1.0f);
-    v = CLAMP(v, 0.0f, 1.0f);
-    f32 x = boxX + boxW * u;
-    f32 y = boxTop - boxH * v;
-    f32 dx = Math_SinS(player->actor.shape.rot.y);
-    f32 dy = -Math_CosS(player->actor.shape.rot.y);
-    DahMaps_DrawArrow(gfxCtx, x, y, dx, dy, 3.0f, pauseCtx->alpha);
+    static s16 bob = 0;
+    bob = (bob + 1) % 40;
+    f32 lift = (bob < 20 ? bob : 40 - bob) * 0.1f;
+    f32 cx = boxX + boxW * 0.5f;
+    f32 cy = boxTop - boxH * 0.5f + 6.0f + lift;
+    OPEN_DISPS(gfxCtx);
+    gDPPipeSync(POLY_OPA_DISP++);
+    gDPSetTextureLUT(POLY_OPA_DISP++, G_TT_NONE);
+    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, pauseCtx->alpha);
+    gDPLoadTextureBlock(POLY_OPA_DISP++, gDungeonMapLinkHeadTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 16, 16, 0,
+                        G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
+                        G_TX_NOLOD);
+    DahMaps_TexQuad(gfxCtx, &POLY_OPA_DISP, cx - 8.0f, cy + 8.0f, cx + 8.0f, cy - 8.0f, 16, 16);
+    gDPPipeSync(POLY_OPA_DISP++);
+    CLOSE_DISPS(gfxCtx);
 }

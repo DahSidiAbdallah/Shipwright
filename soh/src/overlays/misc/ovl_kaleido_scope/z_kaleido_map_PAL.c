@@ -320,10 +320,12 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
 
     gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, pauseCtx->alpha);
 
-    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
-        // Dah: always show the Skulltula icon with a collected/total counter for this dungeon
-        DahMaps_DrawSkullCounter(gfxCtx, gSaveContext.mapIndex, pauseCtx->mapPageVtx[124].v.ob[0],
-                                 pauseCtx->mapPageVtx[124].v.ob[1], pauseCtx->alpha);
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
+        CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
+        // Dah: Gold Skulltula and Piece of Heart counters for this dungeon
+        DahMaps_DrawAreaCounters(gfxCtx, &POLY_OPA_DISP, gSaveContext.mapIndex, pauseCtx->mapPageVtx[124].v.ob[0],
+                                 pauseCtx->mapPageVtx[124].v.ob[1], pauseCtx->mapPageVtx[124].v.ob[0],
+                                 pauseCtx->mapPageVtx[124].v.ob[1] - 15, pauseCtx->alpha);
         gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[116], 12, 0);
     } else if (GET_GS_FLAGS(gSaveContext.mapIndex) == gAreaGsFlags[gSaveContext.mapIndex]) {
         KaleidoScope_DrawQuadTextureRGBA32(gfxCtx, gQuestIconGoldSkulltulaTex, 24, 24, 8);
@@ -787,9 +789,9 @@ void KaleidoScope_DrawWorldMap(PlayState* play, GraphicsContext* gfxCtx) {
         }
     }
 
-    // Dah: live Link arrow inside the highlighted area (drawn above the area dots)
+    // Dah: Link's face over the region he is in (drawn above the area dots)
     if (gSaveContext.worldMapArea < 22) {
-        DahMaps_DrawWorldArrow(play, gfxCtx, areaBoxPosX[gSaveContext.worldMapArea],
+        DahMaps_DrawWorldRegionMarker(play, gfxCtx, areaBoxPosX[gSaveContext.worldMapArea],
                                areaBoxPosY[gSaveContext.worldMapArea] + pauseCtx->offsetY,
                                areaBoxWidths[gSaveContext.worldMapArea], areaBoxHeights[gSaveContext.worldMapArea]);
     }

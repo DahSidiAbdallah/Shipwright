@@ -2,7 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-void DahMaps_DrawSkullCounter(GraphicsContext* gfxCtx, s32 gsIndex, f32 x, f32 top, u8 alpha);
+void DahMaps_DrawAreaCounters(GraphicsContext* gfxCtx, Gfx** gfx, s32 gsIndex, f32 x, f32 top, f32 hx, f32 htop,
+                              u8 alpha);
 
 #include "textures/item_name_static/item_name_static.h"
 #include "textures/icon_item_static/icon_item_static.h"
@@ -2200,9 +2201,11 @@ void KaleidoScope_DrawInfoPanel(PlayState* play) {
         }
 
         if ((pauseCtx->pageIndex == PAUSE_MAP) && !sInDungeonScene &&
-            CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
-            // Dah: Gold Skulltula counter for the area under the cursor
-            DahMaps_DrawSkullCounter(play->state.gfxCtx, D_8082AE30[pauseCtx->cursorPoint[PAUSE_WORLD_MAP]], 67.0f,
+            (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
+             CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1))) {
+            // Dah: Gold Skulltula (right) and Piece of Heart (left) counters for the area under the cursor
+            DahMaps_DrawAreaCounters(play->state.gfxCtx, &POLY_OPA_DISP, D_8082AE30[pauseCtx->cursorPoint[PAUSE_WORLD_MAP]],
+                                     67.0f, (f32)(pauseCtx->infoPanelOffsetY - 81), -112.0f,
                                      (f32)(pauseCtx->infoPanelOffsetY - 81), 255);
         } else if ((pauseCtx->pageIndex == PAUSE_MAP) && !sInDungeonScene) {
             if (GET_GS_FLAGS(D_8082AE30[pauseCtx->cursorPoint[PAUSE_WORLD_MAP]]) ==
