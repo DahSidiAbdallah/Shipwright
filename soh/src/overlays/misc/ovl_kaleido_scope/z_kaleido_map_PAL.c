@@ -322,11 +322,7 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
 
     if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
         CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
-        // Dah: Gold Skulltula and Piece of Heart counters for this dungeon
-        DahMaps_DrawAreaCounters(gfxCtx, &POLY_OPA_DISP, gSaveContext.mapIndex, pauseCtx->mapPageVtx[124].v.ob[0],
-                                 pauseCtx->mapPageVtx[124].v.ob[1], pauseCtx->mapPageVtx[124].v.ob[0],
-                                 pauseCtx->mapPageVtx[124].v.ob[1] - 15, pauseCtx->alpha);
-        gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[116], 12, 0);
+        // Dah: counters are drawn on the bottom plaque instead (see KaleidoScope_DrawInfoPanel)
     } else if (GET_GS_FLAGS(gSaveContext.mapIndex) == gAreaGsFlags[gSaveContext.mapIndex]) {
         KaleidoScope_DrawQuadTextureRGBA32(gfxCtx, gQuestIconGoldSkulltulaTex, 24, 24, 8);
     }

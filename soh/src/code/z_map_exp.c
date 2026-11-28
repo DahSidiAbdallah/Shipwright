@@ -603,6 +603,44 @@ void Map_Init(PlayState* play) {
     }
 }
 
+// Dah: modern minimap markers drawn as small textured icons, rotated in the screen plane.
+static const char sDahPlayerArrowTex[] = "__OTR__dah/icons/player_arrow";
+static const char sDahEntryArrowTex[] = "__OTR__dah/icons/entry_arrow";
+static void DahMinimap_DrawIcon(PlayState* play, const char* tex, s16 yaw, f32 halfSize) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0)) {
+        yaw = -yaw;
+    }
+    f32 fx = Math_SinS(yaw), fy = -Math_CosS(yaw); // forward on screen (y up)
+    f32 rx = -fy, ry = fx;                         // right on screen
+    Vtx* v = Graph_Alloc(play->state.gfxCtx, 4 * sizeof(Vtx));
+    f32 cx[4] = { -1, 1, -1, 1 }, cy[4] = { 1, 1, -1, -1 };
+    for (s32 i = 0; i < 4; i++) {
+        f32 px = (cx[i] * rx + cy[i] * fx) * halfSize;
+        f32 py = (cx[i] * ry + cy[i] * fy) * halfSize;
+        v[i].v.ob[0] = (s16)(px * 4.0f);
+        v[i].v.ob[1] = (s16)(py * 4.0f);
+        v[i].v.ob[2] = 0;
+        v[i].v.flag = 0;
+        v[i].v.tc[0] = (cx[i] > 0) ? (16 << 5) : 0;
+        v[i].v.tc[1] = (cy[i] > 0) ? 0 : (16 << 5);
+        v[i].v.cn[0] = v[i].v.cn[1] = v[i].v.cn[2] = v[i].v.cn[3] = 255;
+    }
+    OPEN_DISPS(play->state.gfxCtx);
+    Matrix_Scale(0.25f, 0.25f, 0.25f, MTXMODE_APPLY);
+    gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetTextureFilter(OVERLAY_DISP++, G_TF_BILERP);
+    gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, 255);
+    gDPLoadTextureBlock(OVERLAY_DISP++, tex, G_IM_FMT_RGBA, G_IM_SIZ_32b, 16, 16, 0, G_TX_NOMIRROR | G_TX_CLAMP,
+                        G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    gSPVertex(OVERLAY_DISP++, v, 4, 0);
+    gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetCombineMode(OVERLAY_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 void Minimap_DrawCompassIcons(PlayState* play) {
     s32 pad;
     Player* player = GET_PLAYER(play);
@@ -698,34 +736,21 @@ void Minimap_DrawCompassIcons(PlayState* play) {
             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
         }
-        tempX = ((0x7FFF - player->actor.shape.rot.y) / 0x400) *
-                (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
         if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
-            // Dah: bigger gold arrow with a dark outline so it stays readable over the illustrated minimap
-            Matrix_Push();
-            Matrix_Scale(0.78f, 0.78f, 0.78f, MTXMODE_APPLY);
-            Matrix_RotateX(-1.6f, MTXMODE_APPLY);
-            Matrix_RotateY(tempX / 10.0f, MTXMODE_APPLY);
-            gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
-            gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, 15, 10, 0, 255);
-            gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
-            Matrix_Pop();
-            Matrix_Scale(0.58f, 0.58f, 0.58f, MTXMODE_APPLY);
-            if (!CVarGetInteger(CVAR_COSMETIC("HUD.MinimapPosition.Changed"), 0)) {
-                currentPositionColor.r = 255;
-                currentPositionColor.g = 215;
-                currentPositionColor.b = 40;
-            }
+            // Dah: modern, normal-sized player arrow
+            DahMinimap_DrawIcon(play, sDahPlayerArrowTex, player->actor.shape.rot.y, 4.5f);
         } else {
             Matrix_Scale(0.4f, 0.4f, 0.4f, MTXMODE_APPLY);
-        }
-        Matrix_RotateX(-1.6f, MTXMODE_APPLY);
-        Matrix_RotateY(tempX / 10.0f, MTXMODE_APPLY);
-        gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+            Matrix_RotateX(-1.6f, MTXMODE_APPLY);
+            tempX = ((0x7FFF - player->actor.shape.rot.y) / 0x400) *
+                    (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
+            Matrix_RotateY(tempX / 10.0f, MTXMODE_APPLY);
+            gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 
-        gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, currentPositionColor.r, currentPositionColor.g, currentPositionColor.b,
-                        255);
-        gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+            gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, currentPositionColor.r, currentPositionColor.g,
+                            currentPositionColor.b, 255);
+            gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+        }
 
         // Player map entry (red arrow)
         tempX = sPlayerInitialPosX;
@@ -768,15 +793,20 @@ void Minimap_DrawCompassIcons(PlayState* play) {
             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
         }
-        Matrix_Scale(VREG(9) / 100.0f, VREG(9) / 100.0f, VREG(9) / 100.0f, MTXMODE_APPLY);
-        Matrix_RotateX(VREG(52) / 10.0f, MTXMODE_APPLY);
-        Matrix_RotateY((sPlayerInitialDirection * (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1)) /
-                           10.0f,
-                       MTXMODE_APPLY);
-        gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+            // Dah: modern red marker for where you entered
+            DahMinimap_DrawIcon(play, sDahEntryArrowTex, (s16)(0x7FFF - sPlayerInitialDirection * 0x400), 3.5f);
+        } else {
+            Matrix_Scale(VREG(9) / 100.0f, VREG(9) / 100.0f, VREG(9) / 100.0f, MTXMODE_APPLY);
+            Matrix_RotateX(VREG(52) / 10.0f, MTXMODE_APPLY);
+            Matrix_RotateY((sPlayerInitialDirection * (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1)) /
+                               10.0f,
+                           MTXMODE_APPLY);
+            gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 
-        gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, lastEntranceColor.r, lastEntranceColor.g, lastEntranceColor.b, 255);
-        gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+            gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, lastEntranceColor.r, lastEntranceColor.g, lastEntranceColor.b, 255);
+            gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+        }
     }
 
     CLOSE_DISPS(play->state.gfxCtx);

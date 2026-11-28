@@ -2143,6 +2143,15 @@ void KaleidoScope_DrawInfoPanel(PlayState* play) {
 
     gSPDisplayList(POLY_OPA_DISP++, gRButtonIconDL);
 
+    if ((pauseCtx->pageIndex == PAUSE_MAP) && sInDungeonScene && (gSaveContext.mapIndex < 10) &&
+        (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
+         CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1))) {
+        // Dah: dungeon Gold Skulltula (right) and Piece of Heart (left) counters on the bottom plaque
+        DahMaps_DrawAreaCounters(play->state.gfxCtx, &POLY_OPA_DISP, gSaveContext.mapIndex, 67.0f,
+                                 (f32)(pauseCtx->infoPanelOffsetY - 81), -112.0f,
+                                 (f32)(pauseCtx->infoPanelOffsetY - 81), 255);
+    }
+
     if (pauseCtx->cursorSpecialPos != 0) {
         j = (pauseCtx->cursorSpecialPos * 4) - 32;
         pauseCtx->cursorVtx[0].v.ob[0] = pauseCtx->infoPanelVtx[j].v.ob[0];
