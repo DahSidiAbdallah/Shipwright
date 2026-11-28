@@ -629,6 +629,10 @@ static void DahMinimap_DrawIcon(PlayState* play, const char* tex, s16 yaw, f32 h
     Matrix_Scale(0.25f, 0.25f, 0.25f, MTXMODE_APPLY);
     gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
     gDPPipeSync(OVERLAY_DISP++);
+    // triangles (unlike texture rectangles) need texturing switched on, and must not be culled
+    gSPTexture(OVERLAY_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
+    gSPClearGeometryMode(OVERLAY_DISP++, G_CULL_BOTH | G_LIGHTING | G_ZBUFFER);
+    gDPSetTextureLUT(OVERLAY_DISP++, G_TT_NONE);
     gDPSetTextureFilter(OVERLAY_DISP++, G_TF_BILERP);
     gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
     gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, 255);
