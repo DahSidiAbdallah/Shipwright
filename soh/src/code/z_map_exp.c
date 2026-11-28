@@ -6,6 +6,7 @@
 #include "textures/map_grand_static/map_grand_static.h"
 #include <assert.h>
 #include "soh/OTRGlobals.h"
+#include "soh/ResourceManagerHelpers.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
 
 MapData* gMapData;
@@ -815,6 +816,12 @@ void Minimap_Draw(PlayState* play) {
 
                         u8 mirrorMode =
                             CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? G_TX_MIRROR : G_TX_NOMIRROR;
+                        // Dah: show illustrated (HD raw) minimaps in their own colours instead of a flat tint
+                        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) &&
+                            ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
+                            gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+                            gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, interfaceCtx->minimapAlpha);
+                        }
                         gDPLoadTextureBlock_4b(OVERLAY_DISP++, interfaceCtx->mapSegmentName[0], G_IM_FMT_I, 96, 85, 0,
                                                mirrorMode | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK,
                                                G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
@@ -900,6 +907,12 @@ void Minimap_Draw(PlayState* play) {
                     gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
                     gDPSetPrimColor(OVERLAY_DISP++, 0, 0, minimapColor.r, minimapColor.g, minimapColor.b,
                                     interfaceCtx->minimapAlpha);
+
+                    // Dah: show illustrated (HD raw) minimaps in their own colours instead of a flat tint
+                    if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) &&
+                        ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
+                        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, interfaceCtx->minimapAlpha);
+                    }
 
                     u8 mirrorMode = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? G_TX_MIRROR : G_TX_NOMIRROR;
                     gDPLoadTextureBlock_4b(OVERLAY_DISP++, interfaceCtx->mapSegmentName[0], G_IM_FMT_IA,

@@ -10,6 +10,8 @@
 
 #include <libultraship/bridge/gfxbridge.h>
 
+#include "dah_maps.inc"
+
 void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
     static void* dungeonItemTexs[] = {
         gQuestIconDungeonBossKeyTex,
@@ -318,7 +320,12 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
 
     gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, pauseCtx->alpha);
 
-    if (GET_GS_FLAGS(gSaveContext.mapIndex) == gAreaGsFlags[gSaveContext.mapIndex]) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
+        // Dah: always show the Skulltula icon with a collected/total counter for this dungeon
+        DahMaps_DrawSkullCounter(gfxCtx, gSaveContext.mapIndex, pauseCtx->mapPageVtx[124].v.ob[0],
+                                 pauseCtx->mapPageVtx[124].v.ob[1], pauseCtx->alpha);
+        gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[116], 12, 0);
+    } else if (GET_GS_FLAGS(gSaveContext.mapIndex) == gAreaGsFlags[gSaveContext.mapIndex]) {
         KaleidoScope_DrawQuadTextureRGBA32(gfxCtx, gQuestIconGoldSkulltulaTex, 24, 24, 8);
     }
 
@@ -364,28 +371,36 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
         }
     }
 
-    gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[60], 8, 0);
+    // Dah: illustrated floor maps rendered from the dungeon's own rooms (falls back to the original)
+    bool dahArt = CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) && !mirroredWorld &&
+                  DahMaps_DrawPauseFloor(play, gfxCtx);
+    if (!dahArt) {
+        gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[60], 8, 0);
 
-    gDPLoadTextureBlock_4b(POLY_OPA_DISP++, interfaceCtx->mapSegmentName[0], G_IM_FMT_CI, MAP_48x85_TEX_WIDTH,
-                           MAP_48x85_TEX_HEIGHT, 0, G_TX_WRAP | mirrorMode, G_TX_WRAP | G_TX_NOMIRROR, G_TX_NOMASK,
-                           G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+        gDPLoadTextureBlock_4b(POLY_OPA_DISP++, interfaceCtx->mapSegmentName[0], G_IM_FMT_CI, MAP_48x85_TEX_WIDTH,
+                               MAP_48x85_TEX_HEIGHT, 0, G_TX_WRAP | mirrorMode, G_TX_WRAP | G_TX_NOMIRROR, G_TX_NOMASK,
+                               G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
 
-    // Swap vertices to render left half on the right and vice-versa
-    if (mirroredWorld) {
-        gSP1Quadrangle(POLY_OPA_DISP++, 4, 6, 7, 5, 0);
-    } else {
-        gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
+        // Swap vertices to render left half on the right and vice-versa
+        if (mirroredWorld) {
+            gSP1Quadrangle(POLY_OPA_DISP++, 4, 6, 7, 5, 0);
+        } else {
+            gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
+        }
+
+        gDPLoadTextureBlock_4b(POLY_OPA_DISP++, interfaceCtx->mapSegmentName[1], G_IM_FMT_CI, MAP_48x85_TEX_WIDTH,
+                               MAP_48x85_TEX_HEIGHT, 0, G_TX_WRAP | mirrorMode, G_TX_WRAP | G_TX_NOMIRROR, G_TX_NOMASK,
+                               G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+
+        if (mirroredWorld) {
+            gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
+        } else {
+            gSP1Quadrangle(POLY_OPA_DISP++, 4, 6, 7, 5, 0);
+        }
     }
 
-    gDPLoadTextureBlock_4b(POLY_OPA_DISP++, interfaceCtx->mapSegmentName[1], G_IM_FMT_CI, MAP_48x85_TEX_WIDTH,
-                           MAP_48x85_TEX_HEIGHT, 0, G_TX_WRAP | mirrorMode, G_TX_WRAP | G_TX_NOMIRROR, G_TX_NOMASK,
-                           G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
-
-    if (mirroredWorld) {
-        gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
-    } else {
-        gSP1Quadrangle(POLY_OPA_DISP++, 4, 6, 7, 5, 0);
-    }
+    // Dah: live Link arrow on the floor Link is on
+    DahMaps_DrawPauseArrow(play, gfxCtx);
 
     gDPPipeSync(POLY_OPA_DISP++);
     gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);
@@ -691,6 +706,7 @@ void KaleidoScope_DrawWorldMap(PlayState* play, GraphicsContext* gfxCtx) {
 
         gDPPipeSync(POLY_OPA_DISP++);
         gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);
+
     }
 
     stepR = ABS(pointPulsePrimColor[0] - pointPrimColors[pointPulseStage][0]) / pointPulseTimer;
@@ -769,6 +785,13 @@ void KaleidoScope_DrawWorldMap(PlayState* play, GraphicsContext* gfxCtx) {
 
             gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
         }
+    }
+
+    // Dah: live Link arrow inside the highlighted area (drawn above the area dots)
+    if (gSaveContext.worldMapArea < 22) {
+        DahMaps_DrawWorldArrow(play, gfxCtx, areaBoxPosX[gSaveContext.worldMapArea],
+                               areaBoxPosY[gSaveContext.worldMapArea] + pauseCtx->offsetY,
+                               areaBoxWidths[gSaveContext.worldMapArea], areaBoxHeights[gSaveContext.worldMapArea]);
     }
 
     if (pauseCtx->cursorSpecialPos == 0) {
