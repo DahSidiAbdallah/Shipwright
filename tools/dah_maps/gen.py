@@ -3,7 +3,7 @@ from PIL import Image,ImageFilter
 from dl import *
 from mapdata import D
 from pausefit import DUNG,orig_floor,floors,pause_names
-ARC=Arc('/mnt/user-data/uploads/SoH-Ackbar-Delta-Win64/oot.o2r')
+ARC=Arc(os.environ.get('DAH_OOT','/mnt/user-data/uploads/_DahTest/oot.o2r'))
 OW=['spot00','spot01','spot02','spot03','spot04','spot05','spot06','spot07','spot08','spot09','spot10','spot11','spot12','spot13','spot15','spot16','spot17','spot18','spot20','ganon_tou']
 def room_paths(sc):
     out=[]
