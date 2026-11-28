@@ -43,6 +43,6 @@ def doors(sc):
         if aid == 0x2E:
             t = (par >> 6) & 0xF; kind = 1 if t == 11 else 2 if t == 5 else 0
         elif (par >> 7) & 7 == 1: kind = 1
-        out.append(dict(rooms=(fr, br), pos=(x, y, z), rot=rot, kind=kind, flag=par & 0x3F,
+        out.append(dict(rooms=(fr, br), pos=(x, y, z), rot=rot, kind=kind, flag=par & 0x3F, id=aid, params=par,
                         shutter=(par >> 6) & 0xF if aid == 0x2E else 0))
     return out

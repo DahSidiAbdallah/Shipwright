@@ -8,6 +8,9 @@
 #include "soh/OTRGlobals.h"
 #include "soh/ResourceManagerHelpers.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
+#include "overlays/actors/ovl_Door_Shutter/z_door_shutter.h"
+#include "overlays/misc/ovl_kaleido_scope/dah_map_art.h"
+#include "overlays/misc/ovl_kaleido_scope/dah_doors.h"
 
 MapData* gMapData;
 
@@ -645,6 +648,209 @@ static void DahMinimap_DrawIcon(PlayState* play, const char* tex, s16 yaw, f32 h
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+// ---- Dah maps: doors. Everything here only READS game state in order to draw it. ----
+
+// Doors of a dungeon. While Link is inside it, the game's own live door list is used (this covers Master Quest and
+// randomizer layouts); in its boss room the normal-quest list is used instead.
+s32 DahMaps_CollectDoors(PlayState* play, s32 mapIndex, DahDoor* out) {
+    s32 n = 0;
+    if (play->sceneNum == mapIndex) {
+        for (s32 i = 0; i < play->transiActorCtx.numActors && n < DAH_MAX_DOORS; i++) {
+            const TransitionActorEntry* e = &play->transiActorCtx.list[i];
+            s16 id = ABS(e->id) & 0x1FFF; // the game negates the id while the door is spawned
+            if (id != ACTOR_EN_DOOR && id != ACTOR_DOOR_SHUTTER) {
+                continue;
+            }
+            out[n].frontRoom = e->sides[0].room;
+            out[n].backRoom = e->sides[1].room;
+            out[n].pos = e->pos;
+            out[n].rotY = e->rotY;
+            out[n].params = e->params;
+            out[n].id = id;
+            n++;
+        }
+    } else if (!ResourceMgr_IsSceneMasterQuest(mapIndex)) {
+        for (s32 i = 0; i < DAH_STATIC_DOOR_COUNT && n < DAH_MAX_DOORS; i++) {
+            const DahStaticDoor* e = &sDahStaticDoors[i];
+            if (e->mapIndex != mapIndex) {
+                continue;
+            }
+            out[n].frontRoom = e->frontRoom;
+            out[n].backRoom = e->backRoom;
+            out[n].pos.x = e->x;
+            out[n].pos.y = e->y;
+            out[n].pos.z = e->z;
+            out[n].rotY = e->rotY;
+            out[n].params = e->params;
+            out[n].id = e->id;
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool DahMaps_SwitchSet(PlayState* play, s32 mapIndex, s32 flag) {
+    if (play->sceneNum == mapIndex) {
+        return Flags_GetSwitch(play, flag) != 0;
+    }
+    return flag < 32 && (gSaveContext.sceneFlags[mapIndex].swch & (1u << flag)) != 0;
+}
+
+static bool DahMaps_RoomCleared(PlayState* play, s32 mapIndex, s32 room) {
+    if (room < 0 || room >= 32) {
+        return true;
+    }
+    u32 clear = (play->sceneNum == mapIndex) ? play->actorCtx.flags.clear : gSaveContext.sceneFlags[mapIndex].clear;
+    return (clear & (1u << room)) != 0;
+}
+
+DahDoorState DahMaps_DoorState(PlayState* play, s32 mapIndex, const DahDoor* door) {
+    s32 flag = door->params & 0x3F;
+    s32 shutter = (door->id == ACTOR_DOOR_SHUTTER) ? (door->params >> 6) & 0xF : -1;
+    bool keyLocked = (shutter == SHUTTER_KEY_LOCKED) || (door->id == ACTOR_EN_DOOR && ((door->params >> 7) & 7) == 1);
+
+    if (shutter == SHUTTER_BOSS) {
+        return DAH_DOOR_BOSS;
+    }
+    if (keyLocked) {
+        return DahMaps_SwitchSet(play, mapIndex, flag) ? DAH_DOOR_OPEN : DAH_DOOR_LOCKED;
+    }
+    bool barred = false;
+    if (shutter == SHUTTER_FRONT_CLEAR) {
+        barred = !DahMaps_RoomCleared(play, mapIndex, door->backRoom);
+    } else if (shutter == SHUTTER_FRONT_SWITCH) {
+        barred = !DahMaps_SwitchSet(play, mapIndex, flag);
+    } else if (shutter == SHUTTER_FRONT_SWITCH_BACK_CLEAR) {
+        barred = !DahMaps_SwitchSet(play, mapIndex, flag) || !DahMaps_RoomCleared(play, mapIndex, door->frontRoom);
+    }
+    return barred ? DAH_DOOR_BARRED : DAH_DOOR_OPEN;
+}
+
+// Same rule the game uses to decide which floor Link is on.
+s32 DahMaps_FloorOfHeight(s32 mapIndex, f32 y) {
+    s32 floor;
+    for (floor = 0; floor < 7; floor++) {
+        if (y + 10.0f > gMapData->floorCoordY[mapIndex][floor]) {
+            break;
+        }
+    }
+    return floor;
+}
+
+// tan = open, gold = needs a small key, red = boss door, grey = barred for now
+void DahMaps_DoorColor(DahDoorState state, u8* r, u8* g, u8* b) {
+    static const u8 colors[4][3] = { { 240, 205, 135 }, { 255, 205, 30 }, { 230, 35, 35 }, { 190, 195, 205 } };
+    *r = colors[state][0];
+    *g = colors[state][1];
+    *b = colors[state][2];
+}
+
+static void DahMinimap_Rect(PlayState* play, f32 x, f32 y, f32 halfW, f32 halfH) {
+    OPEN_DISPS(play->state.gfxCtx);
+    s32 ulx = (s32)roundf((x - halfW) * 4.0f), uly = (s32)roundf((y - halfH) * 4.0f);
+    s32 lrx = (s32)roundf((x + halfW) * 4.0f), lry = (s32)roundf((y + halfH) * 4.0f);
+    // like gDPFillWideRectangle, but keeping quarter-pixel precision
+    Gfx* first = OVERLAY_DISP++;
+    Gfx* second = OVERLAY_DISP++;
+    first->words.w0 = ((u32)G_FILLWIDERECT << 24) | ((u32)lrx & 0xFFFFFF);
+    first->words.w1 = (u32)lry & 0xFFFFFF;
+    second->words.w0 = (u32)ulx & 0xFFFFFF;
+    second->words.w1 = (u32)uly & 0xFFFFFF;
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+static void DahMinimap_Bar(PlayState* play, f32 x, f32 y, f32 tx, f32 ty, f32 along, f32 across) {
+    if (fabsf(ty) < 0.1f) {
+        DahMinimap_Rect(play, x, y, along, across);
+    } else if (fabsf(tx) < 0.1f) {
+        DahMinimap_Rect(play, x, y, across, along);
+    } else { // diagonal doorway: a short run of small squares
+        s32 steps = (s32)(along / 0.75f) + 1;
+        for (s32 i = -steps; i <= steps; i++) {
+            f32 s = along * i / steps;
+            DahMinimap_Rect(play, x + tx * s, y + ty * s, across * 0.85f, across * 0.85f);
+        }
+    }
+}
+
+// Door markers on the corner minimap, for the doors of the room Link is in.
+static void DahMinimap_DrawDoors(PlayState* play, s32 mapIndex, s32 left, s32 top) {
+    InterfaceContext* interfaceCtx = &play->interfaceCtx;
+    if (mapIndex < 0 || mapIndex >= 10 || play->sceneNum != mapIndex ||
+        !CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) || !CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 1) ||
+        !ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
+        return;
+    }
+    bool mirrored = CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) != 0;
+    bool masterQuest = ResourceMgr_IsSceneMasterQuest(mapIndex);
+    s32 slot = interfaceCtx->mapRoomNum;
+    s32 room = play->roomCtx.curRoom.num;
+    f32 scaleX = 10.0f * gMapData->dgnCompassInfo[mapIndex][0];
+    f32 scaleZ = 10.0f * gMapData->dgnCompassInfo[mapIndex][1];
+    DahDoor doors[DAH_MAX_DOORS];
+    s32 count = DahMaps_CollectDoors(play, mapIndex, doors);
+
+    OPEN_DISPS(play->state.gfxCtx);
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetCombineMode(OVERLAY_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    for (s32 i = 0; i < count; i++) {
+        const DahDoor* door = &doors[i];
+        if (door->frontRoom != room && door->backRoom != room) {
+            continue;
+        }
+        // where the game's own compass would put this position on the minimap
+        f32 rawU = door->pos.x / scaleX + 160.0f + gMapData->roomCompassOffsetX[mapIndex][slot] / 10.0f - 204.0f;
+        f32 rawV = door->pos.z / scaleZ + 120.0f - gMapData->roomCompassOffsetY[mapIndex][slot] / 10.0f - 140.0f;
+        const DahMiniSpot* spot = NULL;
+        f32 best = 16.0f;
+        for (s32 k = 0; k < DAH_MINI_SPOT_COUNT; k++) {
+            const DahMiniSpot* s = &sDahMiniSpots[k];
+            if (s->mapIndex != mapIndex || s->slot != slot) {
+                continue;
+            }
+            f32 d = SQ(s->rawU - rawU) + SQ(s->rawV - rawV);
+            if (d < best) {
+                best = d;
+                spot = s;
+            }
+        }
+        f32 u = rawU, v = rawV, width = 6.0f;
+        if (spot != NULL) {
+            u = spot->u;
+            v = spot->v;
+            width = spot->width;
+        } else if (!masterQuest || DahMaps_FloorOfHeight(mapIndex, door->pos.y) != VREG(30)) {
+            continue;
+        }
+        if (u < 0.0f || u > 96.0f || v < 0.0f || v > 85.0f) {
+            continue;
+        }
+        // the marker lies across the doorway, at right angles to the walking direction
+        f32 nx = Math_SinS(door->rotY) / scaleX, ny = Math_CosS(door->rotY) / scaleZ;
+        f32 len = sqrtf(nx * nx + ny * ny);
+        if (len < 0.000001f) {
+            continue;
+        }
+        f32 tx = -ny / len, ty = nx / len;
+        if (mirrored) {
+            u = 96.0f - u;
+            tx = -tx;
+        }
+        f32 x = left + u, y = top + v;
+        f32 along = CLAMP(width * 0.5f, 1.5f, 5.0f);
+        u8 r, g, b;
+        DahMaps_DoorColor(DahMaps_DoorState(play, mapIndex, door), &r, &g, &b);
+        gDPPipeSync(OVERLAY_DISP++);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 20, 12, 4, interfaceCtx->minimapAlpha);
+        DahMinimap_Bar(play, x, y, tx, ty, along + 0.75f, 1.75f);
+        gDPPipeSync(OVERLAY_DISP++);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, r, g, b, interfaceCtx->minimapAlpha);
+        DahMinimap_Bar(play, x, y, tx, ty, along, 1.0f);
+    }
+    gDPPipeSync(OVERLAY_DISP++);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
 void Minimap_DrawCompassIcons(PlayState* play) {
     s32 pad;
     Player* player = GET_PLAYER(play);
@@ -911,6 +1117,7 @@ void Minimap_Draw(PlayState* play) {
                         gSPWideTextureRectangle(OVERLAY_DISP++, dgnMiniMapX << 2, dgnMiniMapY << 2,
                                                 (dgnMiniMapX + 96) << 2, (dgnMiniMapY + 85) << 2, G_TX_RENDERTILE,
                                                 sValue, 0, 1 << 10, 1 << 10);
+                        DahMinimap_DrawDoors(play, mapIndex, dgnMiniMapX, dgnMiniMapY);
                     }
 
                     if (CHECK_DUNGEON_ITEM(DUNGEON_COMPASS, mapIndex)) {

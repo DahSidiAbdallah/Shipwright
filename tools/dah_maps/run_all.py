@@ -1,13 +1,13 @@
 from jobs import *
-import json, os, time, sys
+import json, os, time, sys, struct
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
-import gen, art, scene
+import gen, art, scene, paint
 from icons import player_arrow, entry_arrow, chest, boss
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 OUT = os.environ.get('DAH_OUT', '/home/claude/maps/out'); os.makedirs(OUT, exist_ok=True)
-SS = 2; S = 4
+Z = paint.Z
 fit = json.load(open('pausefit.json'))
 def pxf(mi):
     a, ax, b, c = fit[str(mi)]; return (ax, b, a, c)
@@ -15,6 +15,8 @@ def save(path, data):
     p = os.path.join(OUT, path); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(data)
 def preview(name, im):
     im.save(os.path.join(OUT, '_prev_' + name.replace('/', '_') + '.png'))
+def tex(name, im, w=96, h=85, fmt=5):
+    save(name, lus_tex(im, fmt, w, h, 0.5)); preview(name, im)
 def panel(im):
     W, H = im.size; p = Image.new('RGBA', (W * 2, H * 2), (0, 0, 0, 0)); d = ImageDraw.Draw(p)
     d.rounded_rectangle([2, 2, W * 2 - 3, H * 2 - 3], radius=16, fill=(14, 12, 9, 165), outline=(205, 172, 105, 235), width=5)
@@ -22,82 +24,122 @@ def panel(im):
     p = p.resize((W, H), Image.LANCZOS); p.alpha_composite(im); return p
 def uv(xf, x, z):
     return xf[0] * x + xf[1], xf[2] * z + xf[3]
-def door_normal(xf, rot):
+def bar_dir(xf, rot):
+    """Direction along the door (at right angles to the way you walk through it), in map pixels."""
     th = rot * np.pi / 32768
-    n = np.array([xf[0] * np.sin(th), xf[2] * np.cos(th)]); return n / np.linalg.norm(n)
-def draw_doors(im, sc, xf, W, H, room, band):
-    """Static door ticks for the corner minimap (the pause map draws live ones)."""
-    big = im.resize((im.width * 2, im.height * 2), Image.LANCZOS); d = ImageDraw.Draw(big); k = big.width / W
-    for dr in scene.doors(sc):
-        x, y, z = dr['pos']
-        if room not in dr['rooms'] or not (band[0] - 60 < y <= band[1] - 20): continue
-        u, v = uv(xf, x, z); n = door_normal(xf, dr['rot']); t = np.array([-n[1], n[0]])
-        c = np.array([u, v]) * k
-        for wid, colr in ((13, (25, 14, 5, 255)), (7, (225, 40, 40, 255) if dr['kind'] == 2 else (240, 200, 110, 255))):
-            e = t * (2.6 * k if wid == 13 else 2.1 * k)
-            d.line([tuple(c - e), tuple(c + e)], fill=colr, width=wid)
-    return big.resize(im.size, Image.LANCZOS)
+    n = np.array([xf[0] * np.sin(th), xf[2] * np.cos(th)]); n /= np.linalg.norm(n)
+    return np.array([-n[1], n[0]])
+def vanilla_minimap(name):
+    """The original corner-minimap texture: (walkable area, wall lines). Upper floors are partly hollow, as in the game."""
+    d = ARC.read('textures/map_i_static/' + name)[-96 * 85 // 2:]; a = np.frombuffer(d, np.uint8)
+    img = np.dstack([a >> 4, a & 15]).reshape(85, 96)
+    line = img == 15
+    if line.sum() < 4: return line, line
+    ys, xs = np.nonzero(line)
+    inside = np.zeros_like(line); inside[ys.min() + 1:ys.max(), xs.min() + 1:xs.max()] = True     # inside the box
+    lab, n = ndi.label(inside & ~line)
+    floor = np.zeros_like(line)
+    for i in range(1, n + 1):
+        c = lab == i
+        if c.sum() >= 2 and np.isin(img[c], (4, 5)).mean() > 0.8: floor |= c
+    line &= inside
+    return floor | (line & ndi.binary_dilation(floor, structure=np.ones((3, 3)))), line
+def wall_lines(line, floor):
+    """The original lines that border no floor (hollow parts of a room), as a thin light line."""
+    only = line & ~floor
+    big = np.kron(only.astype(np.float32), np.ones((Z, Z), np.float32))
+    m = ndi.gaussian_filter(big, 0.3 * Z) > 0.35
+    m &= ~paint.upshape(floor)
+    rgba = np.dstack([np.full(m.shape + (3,), (225, 198, 138), np.uint8), m.astype(np.uint8) * 235])
+    return Image.fromarray(rgba, 'RGBA').resize((384, 340), Image.LANCZOS)
+def door_floor(mi, y):
+    for f, lo, hi in floors(mi):
+        if y + 10 > lo and y + 10 <= hi: return f
+    return None
 what = sys.argv[1:] or ['pause', 'dmm', 'owm', 'icons', 'header']
-only = [int(v) for v in os.environ.get('DAH_ONLY', '').split(',') if v]
 t0 = time.time()
 if 'pause' in what:
-    layers = []
+    layers, lines, spots = [], [], []
     for mi in range(10):
-        if only and mi not in only: continue
-        sc = DUNG[mi]; xf = pxf(mi); col = scene.collision(sc)
+        sc = DUNG[mi]; G = pxf(mi); col = scene.collision(sc)
         rp = room_paths(sc); pal = D['sRoomPalette'][mi]
         for f, lo, hi in floors(mi):
             img = orig_floor(ARC, mi, f)
-            groups = {}
-            for r in range(len(rp)):
-                if pal[r] == 0 or (img == pal[r]).sum() < 3: continue
-                groups.setdefault(pal[r], []).append(r)
-            for pv, rs in groups.items():
+            if not (img > 0).any(): continue
+            areas = {}
+            for pv in range(1, 15):
                 om = img == pv
-                clip = np.clip(blur(up(blur(om.astype(np.float32), 1.2) > 0.08, S * SS), 0.6 * SS) * 2 - 0.5, 0, 1)
-                region = clip > 0.5
-                R = {r: raster([mesh(rp[r])], xf, 96, 85, S, band=(lo, hi))[2] for r in rs}
-                Rlow = {r: raster([mesh(rp[r])], xf, 96, 85, S, band=(lo - 6000, hi))[2] for r in rs}
-                covered = np.zeros_like(R[rs[0]])
-                for r in rs: covered = np.maximum(covered, R[r])
-                for r in rs: R[r] = np.maximum(R[r], Rlow[r] * (ndi.binary_dilation(covered > 0, iterations=S) == 0))
-                taken = np.zeros_like(region); before = len(layers)
-                for r in rs:
-                    own = up(R[r] > 0, SS) > 0
-                    own = ndi.binary_dilation(own, iterations=2 * SS) & region & ~taken
-                    if len(rs) == 1: own = region
-                    im, sil = art.render(sc, [mesh(rp[q]) for q in rs] if len(rs) == 1 else [mesh(rp[r])], col, xf, 96, 85, S, SS,
-                                         band=(lo, hi), region=own, rooms={r}, deep_fill=True)
-                    if sil.sum() < 12 * SS * SS: continue
-                    taken |= sil
-                    name = f'dah/pausemap/{sc}/f{f}_r{r}'
-                    save(name, lus_tex(im, 5, 96, 85, 0.5)); preview(name, im)
-                    dim = art.unseen(sil, SS); save(name + '_u', lus_tex(dim, 5, 96, 85, 0.5)); preview(name + '_u', dim)
-                    layers.append((mi, f, r, name))
-                if len(layers) == before:
-                    # no ground found for this area: keep the original map's shape in plain stone
-                    r = rs[0]; sil = region; name = f'dah/pausemap/{sc}/f{f}_r{r}'
-                    A = sil.astype(np.float32)
-                    rgb = np.where(ndi.binary_erosion(sil, iterations=SS)[..., None], (0.42, 0.38, 0.32), (0.80, 0.72, 0.55))
-                    im = art.to_image(rgb, A, SS); dim = art.unseen(sil, SS)
-                    save(name, lus_tex(im, 5, 96, 85, 0.5)); preview(name, im)
-                    save(name + '_u', lus_tex(dim, 5, 96, 85, 0.5)); layers.append((mi, f, r, name))
+                if om.sum() < 3: continue
+                listed = [r for r in D['sPaletteRoom'][mi][f][:D['sMaxPaletteCount'][mi]] if r != 255 and r < len(rp) and pal[r] == pv]
+                rs = listed or [r for r in range(len(rp)) if pal[r] == pv]
+                shape = paint.upshape(om)
+                if rs:
+                    ms = [mesh(rp[r]) for r in rs]
+                    xf, band = paint.room_fit(ms, om, G, (lo, hi))
+                    im = paint.room_art(sc, ms, col, xf, band, shape, set(rs))
+                else:
+                    xf = G
+                    im = Image.fromarray(np.dstack([np.full(shape.shape + (3,), (107, 94, 76), np.uint8), shape.astype(np.uint8) * 255]), 'RGBA').resize((384, 340))
+                    print('NOROOM', mi, f, pv)
+                name = f'dah/pausemap2/{sc}/f{f}_p{pv}'
+                tex(name, im)
+                layers.append((mi, f, pv, name, [float(v) for v in xf])); areas[pv] = (om, xf, rs)
+            allrooms = np.logical_or.reduce([a[0] for a in areas.values()])
+            name = f'dah/pausemap2/{sc}/f{f}_outline'
+            tex(name, paint.outline([paint.upshape(a[0]) for a in areas.values()])); lines.append((mi, f, name))
+            # where each doorway sits on the original drawing, and how wide the passage is there
+            for d in scene.doors(sc):
+                x, y, z = d['pos']
+                if door_floor(mi, y) != f: continue
+                fr, br = d['rooms']
+                A, B = (pal[r] if 0 <= r < len(pal) else 0 for r in (fr, br))
+                known = [p for p in (A, B) if p in areas]
+                if not known: continue
+                est = np.mean([uv(areas[p][1], x, z) for p in known], axis=0)
+                u, v = float(est[0]), float(est[1])
+                if A != B and A in areas and B in areas:
+                    j = ndi.binary_dilation(areas[A][0], iterations=2) & ndi.binary_dilation(areas[B][0], iterations=2) & allrooms
+                    lab, n = ndi.label(j, structure=np.ones((3, 3)))
+                    if n:
+                        cs = ndi.center_of_mass(j, lab, range(1, n + 1))
+                        cy, cx = min(cs, key=lambda c: (c[1] + .5 - est[0]) ** 2 + (c[0] + .5 - est[1]) ** 2)
+                        if (cx + .5 - est[0]) ** 2 + (cy + .5 - est[1]) ** 2 < 100: u, v = cx + .5, cy + .5
+                t = bar_dir(areas[known[0]][1], d['rot'])
+                t = np.round(t) if np.abs(t).max() > 0.92 else t
+                t = t / np.linalg.norm(t)
+                u, v, width = paint.passage(allrooms, u, v, t)
+                iu, iv = int(u), int(v)
+                if not allrooms[max(iv - 2, 0):iv + 3, max(iu - 2, 0):iu + 3].any(): continue
+                spots.append((mi, f, fr, br, u, v, float(t[0]), float(t[1]), width))
             print('pause', mi, f, len(layers), '%.0fs' % (time.time() - t0), flush=True)
-    json.dump({'layers': layers}, open(os.path.join(OUT, 'pause_meta.json'), 'w'))
+    json.dump({'layers': layers, 'lines': lines, 'spots': spots}, open(os.path.join(OUT, 'pause_meta.json'), 'w'))
 if 'dmm' in what:
-    names = dmm_names()
+    names = dmm_names(); mspots = []
     for mi in range(10):
-        if only and mi not in only: continue
         sc = DUNG[mi]; col = scene.collision(sc)
         P = slot_pairs(mi); fl = {f: (lo, hi) for f, lo, hi in floors(mi)}; rp = room_paths(sc)
         for s, prs in P.items():
             nm = names[D['sDgnMinimapTexIndexOffset'][mi] + s]
             if not prs: continue
-            r = prs[0][0]; band = (min(fl[f][0] for _, f in prs), max(fl[f][1] for _, f in prs)); xf = dmm_xf(mi, s)
-            im, _ = art.render(sc, [mesh(rp[r])], col, xf, 96, 85, S, SS, band=band, rooms={r})
-            im = panel(draw_doors(im, sc, xf, 96, 85, r, band))
-            save('alt/textures/map_i_static/' + nm, lus_tex(im, 5, 96, 85, 0.5)); preview('mm_' + nm, im)
+            om, line = vanilla_minimap(nm)
+            if (om | line).sum() < 4: continue          # blank entries stay as the original
+            rs = sorted({r for r, _ in prs}); r = prs[0][0]
+            band = (min(fl[f][0] for _, f in prs), max(fl[f][1] for _, f in prs)); G = dmm_xf(mi, s)
+            ms = [mesh(rp[r])]; shape = paint.upshape(om)
+            full = wall_lines(line, om)
+            if om.sum() >= 4:
+                xf, used = paint.room_fit(ms, om | line, G, band)
+                full.alpha_composite(paint.outline([shape])); full.alpha_composite(paint.room_art(sc, ms, col, xf, used, shape, {r}))
+            tex('alt/textures/map_i_static/' + nm, panel(full))
+            for d in scene.doors(sc):
+                x, y, z = d['pos']
+                if not set(rs) & set(d['rooms']) or not (band[0] - 60 < y <= band[1] - 20): continue
+                u, v = uv(G, x, z); t = bar_dir(G, d['rot']); t = np.round(t) if np.abs(t).max() > 0.7 else t
+                su, sv, width = paint.passage(om | line, float(u), float(v), t / np.linalg.norm(t), default=6.0, cap=12.0)
+                if (su - u) ** 2 + (sv - v) ** 2 > 64: su, sv = float(u), float(v)
+                mspots.append((mi, s, float(u), float(v), su, sv, width))
         print('dmm', mi, '%.0fs' % (time.time() - t0), flush=True)
+    json.dump(mspots, open(os.path.join(OUT, 'mini_meta.json'), 'w'))
 if 'owm' in what:
     names = owm_names(); bounds = {}
     base = {20: 2, 21: 6, 22: 9, 23: 12}
@@ -106,10 +148,9 @@ if 'owm' in what:
         ms = [mesh(p) for p in rp]
         w, h = D['sOwMinimapWidth'][bi], D['sOwMinimapHeight'][bi]
         van = vanilla_i4('textures/map_grand_static/' + nm, w, h, ia=True)
-        clip = np.clip(blur(up(blur(van.astype(np.float32), 1.5) > 0.08, S * SS), 0.8 * SS) * 2 - 0.5, 0, 1)
-        im, _ = art.render(sc, ms, scene.collision(sc), owm_xf(bi), w, h, S, SS, region=clip > 0.5, exposure=0.92)
-        im = panel(im)
-        save('alt/textures/map_grand_static/' + nm, lus_tex(im, 7, w, h, 0.5)); preview('ow_' + nm, im)
+        clip = np.clip(blur(up(blur(van.astype(np.float32), 1.5) > 0.08, 8), 1.6) * 2 - 0.5, 0, 1)
+        im, _ = art.render(sc, ms, scene.collision(sc), owm_xf(bi), w, h, 4, 2, region=clip > 0.5, exposure=0.92)
+        tex('alt/textures/map_grand_static/' + nm, panel(im), w, h, 7)
         if i < 20:
             T = np.concatenate([m.Pa[m.ny > 0.5] for m in ms if len(m.P)])
             bounds[i] = [float(np.percentile(T[:, :, 0], 1)), float(np.percentile(T[:, :, 2], 1)),
@@ -122,33 +163,42 @@ if 'icons' in what:
     save('dah/icons/player_arrow', lus_tex(player_arrow(), 1, 16, 16, 4))
     save('dah/icons/entry_arrow', lus_tex(entry_arrow(), 1, 16, 16, 4))
 if 'header' in what:
-    layers = json.load(open(os.path.join(OUT, 'pause_meta.json')))['layers']
+    M = json.load(open(os.path.join(OUT, 'pause_meta.json')))
+    mspots = json.load(open(os.path.join(OUT, 'mini_meta.json')))
     bounds = json.load(open(os.path.join(OUT, 'ow_bounds.json')))
-    L = ['// Generated by tools/dah_maps/run_all.py: illustrated pause-map layers and doors, from the game\'s own data.',
-         '#pragma once', '', 'typedef struct {', '    u8 mapIndex;', '    u8 floor;', '    u8 room;', '    const char* tex;',
-         '    const char* texUnseen;', '} DahPauseLayer;', '', f'#define DAH_PAUSE_LAYER_COUNT {len(layers)}',
-         'static const DahPauseLayer sDahPauseLayers[DAH_PAUSE_LAYER_COUNT] = {']
-    L += [f'    {{ {mi}, {f}, {r}, "__OTR__{n}", "__OTR__{n}_u" }},' for mi, f, r, n in layers]
-    doors = []
+    def f(v): return f'{v:.7f}f'
+    def table(decl, rows): return [decl + ' = {'] + ['    { ' + ', '.join(r) + ' },' for r in rows] + ['};', '']
+    L = ['// Generated by tools/dah_maps/run_all.py from the game\'s own map and scene data. Do not edit by hand.',
+         '#pragma once', '',
+         '// One coloured area of a floor map. `palette` is the original game\'s room colour slot, so the game\'s own',
+         '// visited-room rules decide when it shows. xf: u = [0]*x + [1], v = [2]*z + [3] in the 96x85 map.',
+         'typedef struct {', '    u8 mapIndex;', '    u8 floor;', '    u8 palette;', '    const char* tex;',
+         '    f32 xf[4];', '} DahPauseLayer;', '',
+         'typedef struct {', '    u8 mapIndex;', '    u8 floor;', '    const char* tex;', '} DahPauseOutline;', '',
+         '// Where a doorway sits on the floor map: centre, direction along the door, passage width.',
+         'typedef struct {', '    u8 mapIndex;', '    u8 floor;', '    s8 frontRoom;', '    s8 backRoom;',
+         '    f32 u, v, tx, ty, width;', '} DahDoorSpot;', '',
+         '// Same for the corner minimap: (rawU, rawV) is the compass position, (u, v) the spot on the drawing.',
+         'typedef struct {', '    u8 mapIndex;', '    u8 slot;', '    f32 rawU, rawV, u, v, width;', '} DahMiniSpot;', '',
+         '// Normal-quest doors, only used while the live door list belongs to another scene (boss rooms).',
+         'typedef struct {', '    u8 mapIndex;', '    s8 frontRoom;', '    s8 backRoom;', '    s16 id;',
+         '    s16 x, y, z, rotY;', '    u16 params;', '} DahStaticDoor;', '']
+    def count(name, rows): L.append(f'#define {name} {len(rows)}')
+    rows = [[str(m), str(fl), str(p), f'"__OTR__{n}"', '{ ' + ', '.join(f(v) for v in x) + ' }'] for m, fl, p, n, x in M['layers']]
+    count('DAH_PAUSE_LAYER_COUNT', rows); L += table('static const DahPauseLayer sDahPauseLayers[DAH_PAUSE_LAYER_COUNT]', rows)
+    rows = [[str(m), str(fl), f'"__OTR__{n}"'] for m, fl, n in M['lines']]
+    count('DAH_PAUSE_OUTLINE_COUNT', rows); L += table('static const DahPauseOutline sDahPauseOutlines[DAH_PAUSE_OUTLINE_COUNT]', rows)
+    rows = [[str(s[0]), str(s[1]), str(s[2]), str(s[3])] + [f'{v:.3f}f' for v in s[4:]] for s in M['spots']]
+    count('DAH_DOOR_SPOT_COUNT', rows); L += table('static const DahDoorSpot sDahDoorSpots[DAH_DOOR_SPOT_COUNT]', rows)
+    rows = [[str(s[0]), str(s[1])] + [f'{v:.3f}f' for v in s[2:]] for s in mspots]
+    count('DAH_MINI_SPOT_COUNT', rows); L += table('static const DahMiniSpot sDahMiniSpots[DAH_MINI_SPOT_COUNT]', rows)
+    rows = []
     for mi in range(10):
-        xf = pxf(mi)
         for d in scene.doors(DUNG[mi]):
-            x, y, z = d['pos']; u, v = uv(xf, x, z); n = door_normal(xf, d['rot'])
-            for f, lo, hi in floors(mi):
-                if lo - 60 < y <= hi - 20 and 0 <= u <= 96 and 0 <= v <= 85:
-                    shutter = d['shutter']
-                    doors.append(f'    {{ {mi}, {f}, {d["rooms"][0]}, {d["rooms"][1]}, {d["kind"]}, {shutter}, {d["flag"]}, '
-                                 f'{u:.2f}f, {v:.2f}f, {n[0]:.3f}f, {n[1]:.3f}f }},')
-    L += ['};', '', '// kind: 0 plain, 1 small-key lock, 2 boss. shutter: DoorShutter type, 0 for ordinary doors.',
-          '// (u, v): position in the 96x85 frame. (nx, ny): direction you walk through the door.', 'typedef struct {',
-          '    u8 mapIndex;', '    u8 floor;', '    s8 frontRoom;', '    s8 backRoom;', '    u8 kind;', '    u8 shutter;',
-          '    u8 flag;', '    f32 u, v, nx, ny;', '} DahDoor;', '', f'#define DAH_DOOR_COUNT {len(doors)}',
-          'static const DahDoor sDahDoors[DAH_DOOR_COUNT] = {'] + doors
-    L += ['};', '', '// u = [0]*x + [1], v = [2]*z + [3] in the 96x85 pause-map frame', 'static const f32 sDahPauseXf[10][4] = {']
-    for mi in range(10):
-        ax, b, a, c = pxf(mi); L.append(f'    {{ {ax:.7f}f, {b:.4f}f, {a:.7f}f, {c:.4f}f }},')
-    L += ['};', '', '// Overworld scene bounds: min x, min z, max x, max z (scene order from Hyrule Field)',
-          'static const f32 sDahOwBounds[20][4] = {']
-    L += ['    { ' + ', '.join(f'{v:.1f}f' for v in bounds[str(i)]) + ' },' for i in range(20)] + ['};', '']
+            rows.append([str(mi), str(d['rooms'][0]), str(d['rooms'][1]), str(d['id'])] +
+                        [str(v) for v in d['pos']] + [str(d['rot']), str(d['params'])])
+    count('DAH_STATIC_DOOR_COUNT', rows); L += table('static const DahStaticDoor sDahStaticDoors[DAH_STATIC_DOOR_COUNT]', rows)
+    L += ['// Overworld scene bounds: min x, min z, max x, max z (scene order from Hyrule Field)']
+    L += table('static const f32 sDahOwBounds[20][4]', [[f'{v:.1f}f' for v in bounds[str(i)]] for i in range(20)])
     open(os.path.join(REPO, 'soh/src/overlays/misc/ovl_kaleido_scope/dah_map_art.h'), 'w').write('\n'.join(L))
 print('DONE', flush=True)

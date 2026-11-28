@@ -59,7 +59,7 @@ HAZ = {  # base, highlight
 }
 HAZKIND = {'ddan': 'lava', 'HIDAN': 'lava', 'spot17': 'lava', 'spot18': 'lava', 'spot16': 'lava', 'ganon_tou': 'lava',
            'HAKAdanCH': 'poison'}
-def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=None, rooms=None, hrange=None, deep_fill=False, exposure=1.08):
+def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=None, rooms=None, hrange=None, deep_fill=False, exposure=1.08, shape=None, repair=False):
     """meshes: room meshes to colour from. region: pixels this layer may use. Returns (image, silhouette)."""
     Z = S * SS
     load_hd(meshes)
@@ -101,6 +101,23 @@ def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=N
     mask |= water & near
     if region is not None: mask &= region
     mask = tidy(mask, Z)
+    if shape is not None: mask = shape          # exactly the original game's room shape
+    # repair: only holes (nothing to draw) and near-black blobs get the room's own floor texture
+    bad = None
+    if repair and (cov > 0).any():
+        import paint
+        dark = (col.mean(2) < 0.065) & (cov > 0)
+        dark = ndi.binary_opening(dark, iterations=Z // 2)
+        bad = (cov == 0) | dark
+        good = ~bad & mask
+        if good.sum() > 50:
+            fill = paint.base_tile(meshes, floor, mask.shape)
+            fill = np.clip(fill * (np.median(col[good], axis=0) / np.maximum(np.median(fill[mask], axis=0), 1e-3)), 0, 1)
+            k = np.clip(ndi.gaussian_filter(bad.astype(np.float32), 0.5 * Z) * 1.8, 0, 1)[..., None]
+            k = np.where(bad[..., None], 1.0, k)
+            col = col * (1 - k) + fill * k
+            cov = np.maximum(cov, (bad & mask).astype(cov.dtype))
+            zb = np.where(bad & has, zf, zb)
     # fill gaps in the colour from the nearest textured pixel
     if (cov > 0).any():
         _, (iy, ix) = ndi.distance_transform_edt(cov == 0, return_indices=True)

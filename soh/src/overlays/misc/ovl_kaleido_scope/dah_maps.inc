@@ -1,7 +1,7 @@
 // ---- Dah custom maps: illustrated pause maps, live Link arrow, region marker, collectible counters ----
 #include "dah_map_art.h"
 #include "soh/ResourceManagerHelpers.h"
-#include "overlays/actors/ovl_Door_Shutter/z_door_shutter.h"
+#include "dah_doors.h"
 
 extern u8 gAreaGsFlags[];
 extern const char* digitTextures[];
@@ -168,6 +168,7 @@ static void DahMaps_MapRect(PauseContext* pauseCtx, f32* l, f32* t, f32* r, f32*
 }
 
 // Solid rectangle centred on (x, y): half-size "along" in direction (ax, ay), "across" at right angles to it.
+// Vertices are in eighths of a page unit (see the scale matrix in DahMaps_DrawPauseDoors) so thin bars stay thin.
 static void DahMaps_Bar(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, f32 ax, f32 ay, f32 along, f32 across, u8 r,
                         u8 g, u8 b, u8 alpha) {
     f32 px = -ay, py = ax;
@@ -175,7 +176,7 @@ static void DahMaps_Bar(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, f32 ax
     for (s32 i = 0; i < 4; i++) {
         f32 sa = (i & 1) ? along : -along;
         f32 sc = (i & 2) ? across : -across;
-        DahMaps_SetVtx(&v[i], roundf(x + ax * sa + px * sc), roundf(y + ay * sa + py * sc), 0, 0);
+        DahMaps_SetVtx(&v[i], roundf((x + ax * sa + px * sc) * 8.0f), roundf((y + ay * sa + py * sc) * 8.0f), 0, 0);
     }
     gDPPipeSync((*gfx)++);
     gDPSetPrimColor((*gfx)++, 0, 0, r, g, b, alpha);
@@ -183,112 +184,158 @@ static void DahMaps_Bar(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, f32 ax
     gSP2Triangles((*gfx)++, 0, 1, 3, 0, 0, 3, 2, 0);
 }
 
-static bool DahMaps_SwitchSet(PlayState* play, s32 mi, s32 flag) {
-    if (play->sceneNum == mi) {
-        return Flags_GetSwitch(play, flag) != 0;
+// The game's own rule for showing a floor-map area as visited (see Map_SetFloorPalettesData).
+static bool DahMaps_AreaSeen(s32 mi, s32 floor, s32 palette) {
+    for (s32 i = 0; i < gMapData->maxPaletteCount[mi]; i++) {
+        s32 room = gMapData->paletteRoom[mi][floor][i];
+        if (room != 0xFF && (gSaveContext.sceneFlags[mi].rooms & gBitFlags[room]) &&
+            gMapData->roomPalette[mi][room] == palette) {
+            return true;
+        }
     }
-    return flag < 32 && (gSaveContext.sceneFlags[mi].swch & (1u << flag)) != 0;
+    return false;
 }
 
-static bool DahMaps_RoomCleared(PlayState* play, s32 mi, s32 room) {
-    if (room < 0 || room >= 32) {
-        return true;
-    }
-    u32 clear = (play->sceneNum == mi) ? play->actorCtx.flags.clear : gSaveContext.sceneFlags[mi].clear;
-    return (clear & (1u << room)) != 0;
+static bool DahMaps_RoomSeen(s32 mi, s32 room) {
+    return room >= 0 && room < 32 && (gSaveContext.sceneFlags[mi].rooms & gBitFlags[room]) != 0;
 }
 
-typedef enum { DAH_DOOR_OPEN, DAH_DOOR_LOCKED, DAH_DOOR_BOSS, DAH_DOOR_BARRED } DahDoorState;
-
-static DahDoorState DahMaps_DoorState(PlayState* play, const DahDoor* door) {
-    s32 mi = door->mapIndex;
-    if (door->kind == 2) {
-        return DAH_DOOR_BOSS;
+// The drawing of a room on this floor (any room of the floor if it has none of its own).
+static const DahPauseLayer* DahMaps_Layer(s32 mi, s32 floor, s32 room) {
+    const DahPauseLayer* any = NULL;
+    s32 palette = (room >= 0 && room < 32) ? gMapData->roomPalette[mi][room] : -1;
+    for (s32 i = 0; i < DAH_PAUSE_LAYER_COUNT; i++) {
+        const DahPauseLayer* layer = &sDahPauseLayers[i];
+        if (layer->mapIndex != mi || layer->floor != floor) {
+            continue;
+        }
+        if (layer->palette == palette) {
+            return layer;
+        }
+        if (any == NULL) {
+            any = layer;
+        }
     }
-    if (door->kind == 1) {
-        return DahMaps_SwitchSet(play, mi, door->flag) ? DAH_DOOR_OPEN : DAH_DOOR_LOCKED;
-    }
-    bool barred = false;
-    if (door->shutter == SHUTTER_FRONT_CLEAR) {
-        barred = !DahMaps_RoomCleared(play, mi, door->backRoom);
-    } else if (door->shutter == SHUTTER_FRONT_SWITCH) {
-        barred = !DahMaps_SwitchSet(play, mi, door->flag);
-    } else if (door->shutter == SHUTTER_FRONT_SWITCH_BACK_CLEAR) {
-        barred = !DahMaps_SwitchSet(play, mi, door->flag) || !DahMaps_RoomCleared(play, mi, door->frontRoom);
-    }
-    return barred ? DAH_DOOR_BARRED : DAH_DOOR_OPEN;
+    return any;
 }
 
-static bool DahMaps_RoomSeen(u32 visited, s32 room) {
-    return room >= 0 && room < 32 && (visited & (1u << room)) != 0;
-}
-
-// Door markers for the floor being viewed: tan = open, gold with keyhole = small key,
-// grey with stripes = barred for now, red = boss door.
+// Door markers for the floor being viewed.
 static void DahMaps_DrawPauseDoors(PlayState* play, GraphicsContext* gfxCtx, s32 floor) {
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 mi = gSaveContext.mapIndex;
     bool hasMap = CHECK_DUNGEON_ITEM(DUNGEON_MAP, mi);
-    u32 visited = gSaveContext.sceneFlags[mi].rooms;
-    // door data comes from the normal dungeons, so skip Master Quest layouts
-    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 1) || ResourceMgr_IsSceneMasterQuest(mi)) {
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 1)) {
         return;
     }
     f32 l, t, r, b;
     DahMaps_MapRect(pauseCtx, &l, &t, &r, &b);
+    f32 unitX = (r - l) / 96.0f, unitY = (b - t) / 85.0f; // page units per map pixel (unitY is negative)
     u8 a = pauseCtx->alpha;
+    DahDoor doors[DAH_MAX_DOORS];
+    s32 count = DahMaps_CollectDoors(play, mi, doors);
+
+    Matrix_Push();
+    Matrix_Scale(0.125f, 0.125f, 0.125f, MTXMODE_NEW);
+    Mtx* eighth = MATRIX_NEWMTX(gfxCtx);
+    Matrix_Pop();
 
     OPEN_DISPS(gfxCtx);
     gDPPipeSync(POLY_OPA_DISP++);
+    gSPMatrix(POLY_OPA_DISP++, eighth, G_MTX_PUSH | G_MTX_MUL | G_MTX_MODELVIEW);
     gDPSetCombineMode(POLY_OPA_DISP++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
-    for (s32 i = 0; i < DAH_DOOR_COUNT; i++) {
-        const DahDoor* door = &sDahDoors[i];
-        if (door->mapIndex != mi || door->floor != floor) {
+    for (s32 i = 0; i < count; i++) {
+        const DahDoor* door = &doors[i];
+        if (DahMaps_FloorOfHeight(mi, door->pos.y) != floor) {
             continue;
         }
-        if (!hasMap && !DahMaps_RoomSeen(visited, door->frontRoom) && !DahMaps_RoomSeen(visited, door->backRoom)) {
+        if (!hasMap && !DahMaps_RoomSeen(mi, door->frontRoom) && !DahMaps_RoomSeen(mi, door->backRoom)) {
             continue;
         }
-        f32 x = l + (r - l) * door->u / 96.0f;
-        f32 y = t + (b - t) * door->v / 85.0f;
-        // the marker lies across the doorway, at right angles to the walking direction
-        f32 nx = door->nx * (r - l) / 96.0f;
-        f32 ny = door->ny * (b - t) / 85.0f;
-        f32 len = sqrtf(nx * nx + ny * ny);
-        if (len < 0.0001f) {
+        const DahPauseLayer* layer = DahMaps_Layer(mi, floor, door->frontRoom);
+        if (layer == NULL) {
             continue;
         }
-        f32 ax = -ny / len, ay = nx / len;
-        DahDoorState state = DahMaps_DoorState(play, door);
-        f32 along = (state == DAH_DOOR_OPEN) ? 2.0f : 3.0f;
-        f32 across = (state == DAH_DOOR_OPEN) ? 1.0f : 1.5f;
-        DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along + 0.8f, across + 0.8f, 20, 12, 4, a);
-        switch (state) {
-            case DAH_DOOR_LOCKED:
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along, across, 255, 205, 30, a);
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, 1.0f, 1.0f, 20, 12, 4, a);
-                break;
-            case DAH_DOOR_BOSS:
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along, across, 230, 35, 35, a);
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, 1.0f, 1.0f, 255, 235, 120, a);
-                break;
-            case DAH_DOOR_BARRED:
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along, across, 190, 195, 205, a);
-                for (s32 k = -1; k <= 1; k++) {
-                    DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x + ax * 1.8f * k, y + ay * 1.8f * k, ax, ay, 0.4f, across,
-                                40, 40, 50, a);
-                }
-                break;
-            default:
-                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along, across, 240, 205, 135, a);
-                break;
+        f32 estU = layer->xf[0] * door->pos.x + layer->xf[1];
+        f32 estV = layer->xf[2] * door->pos.z + layer->xf[3];
+        // where this doorway sits on the original floor drawing
+        const DahDoorSpot* spot = NULL;
+        f32 best = 64.0f;
+        for (s32 k = 0; k < DAH_DOOR_SPOT_COUNT; k++) {
+            const DahDoorSpot* s = &sDahDoorSpots[k];
+            if (s->mapIndex != mi || s->floor != floor ||
+                !((s->frontRoom == door->frontRoom && s->backRoom == door->backRoom) ||
+                  (s->frontRoom == door->backRoom && s->backRoom == door->frontRoom))) {
+                continue;
+            }
+            f32 d = SQ(s->u - estU) + SQ(s->v - estV);
+            if (d < best) {
+                best = d;
+                spot = s;
+            }
+        }
+        f32 u = estU, v = estV, width = 3.0f, tx, ty;
+        if (spot != NULL) {
+            u = spot->u;
+            v = spot->v;
+            tx = spot->tx;
+            ty = spot->ty;
+            width = spot->width;
+        } else if (ResourceMgr_IsSceneMasterQuest(mi)) {
+            // Master Quest doors that are not in the normal layout
+            tx = -layer->xf[2] * Math_CosS(door->rotY);
+            ty = layer->xf[0] * Math_SinS(door->rotY);
+        } else {
+            continue;
+        }
+        if (u < 0.0f || u > 96.0f || v < 0.0f || v > 85.0f) {
+            continue;
+        }
+        f32 ax = tx * unitX, ay = ty * unitY;
+        f32 len = sqrtf(ax * ax + ay * ay);
+        if (len < 0.000001f) {
+            continue;
+        }
+        ax /= len;
+        ay /= len;
+        f32 x = l + unitX * u, y = t + unitY * v;
+        f32 along = width * 0.5f * unitX;
+        DahDoorState state = DahMaps_DoorState(play, mi, door);
+        u8 cr, cg, cb;
+        DahMaps_DoorColor(state, &cr, &cg, &cb);
+        DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along + 0.35f, 0.85f, 20, 12, 4, a);
+        DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, along, 0.5f, cr, cg, cb, a);
+        if (state == DAH_DOOR_LOCKED) { // keyhole
+            DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x, y, ax, ay, 0.35f, 0.5f, 20, 12, 4, a);
+        } else if (state == DAH_DOOR_BARRED) { // bars
+            for (s32 k = -1; k <= 1; k += 2) {
+                DahMaps_Bar(gfxCtx, &POLY_OPA_DISP, x + ax * along * 0.4f * k, y + ay * along * 0.4f * k, ax, ay, 0.2f,
+                            0.5f, 40, 40, 50, a);
+            }
         }
     }
     gDPPipeSync(POLY_OPA_DISP++);
+    gSPPopMatrix(POLY_OPA_DISP++, G_MTX_MODELVIEW);
     CLOSE_DISPS(gfxCtx);
 }
 
-// Illustrated rooms of the floor being viewed. Returns true if it replaced the original map.
+// One full-size floor-map texture (a 96x85 picture stored at a higher resolution).
+static void DahMaps_DrawSheet(GraphicsContext* gfxCtx, const char* tex, u8 bright, u8 alpha, f32 l, f32 t, f32 r,
+                              f32 b) {
+    OPEN_DISPS(gfxCtx);
+    gDPPipeSync(POLY_OPA_DISP++);
+    gDPSetTextureLUT(POLY_OPA_DISP++, G_TT_NONE);
+    gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);
+    gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, bright, bright, bright, alpha);
+    gDPLoadTextureBlock_4b(POLY_OPA_DISP++, tex, G_IM_FMT_I, 96, 85, 0, G_TX_NOMIRROR | G_TX_CLAMP,
+                           G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    DahMaps_TexQuad(gfxCtx, &POLY_OPA_DISP, l, t, r, b, 96, 85);
+    CLOSE_DISPS(gfxCtx);
+}
+
+// Illustrated version of the floor being viewed. Same visibility rules as the original: with the dungeon map every
+// room's outline shows and unvisited rooms stay blank; visited rooms are filled in. Returns true if it replaced the
+// original map.
 static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 mi = gSaveContext.mapIndex;
@@ -296,48 +343,38 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
     if (floor < 0 || mi < 0 || mi >= 10) {
         return false;
     }
-    bool hasMap = CHECK_DUNGEON_ITEM(DUNGEON_MAP, mi);
-    u32 visited = gSaveContext.sceneFlags[mi].rooms;
-    bool inThisDungeon = (play->sceneNum == mi);
+    const DahPauseOutline* outline = NULL;
+    for (s32 i = 0; i < DAH_PAUSE_OUTLINE_COUNT; i++) {
+        if (sDahPauseOutlines[i].mapIndex == mi && sDahPauseOutlines[i].floor == floor) {
+            outline = &sDahPauseOutlines[i];
+        }
+    }
+    // keep the original map if the art pack is not installed
+    if (outline == NULL || !ResourceMgr_FileExists(outline->tex)) {
+        return false;
+    }
+    bool onLinksFloor = (play->sceneNum == mi) && (floor == VREG(30));
     s32 curRoom = play->roomCtx.curRoom.num;
-    bool any = false;
+    s32 curPalette = (onLinksFloor && curRoom >= 0 && curRoom < 32) ? gMapData->roomPalette[mi][curRoom] : -1;
     f32 l, t, r, b;
     DahMaps_MapRect(pauseCtx, &l, &t, &r, &b);
     static s16 pulse = 0;
     pulse = (pulse + 1) % 60;
-    u8 pulseVal = 215 + (u8)(40 * (pulse < 30 ? pulse : 60 - pulse) / 30);
+    u8 pulseVal = 190 + (u8)(65 * (pulse < 30 ? pulse : 60 - pulse) / 30);
 
-    OPEN_DISPS(gfxCtx);
-    // unvisited rooms first (dark, like the original map), visited rooms on top
-    for (s32 pass = 0; pass < 2; pass++) {
-        for (s32 i = 0; i < DAH_PAUSE_LAYER_COUNT; i++) {
-            const DahPauseLayer* layer = &sDahPauseLayers[i];
-            if (layer->mapIndex != mi || layer->floor != floor) {
-                continue;
-            }
-            any = true;
-            bool current = inThisDungeon && layer->room == curRoom;
-            bool seen = current || DahMaps_RoomSeen(visited, layer->room);
-            if (seen != (pass == 1) || (!seen && !hasMap)) {
-                continue;
-            }
-            u8 bright = current ? pulseVal : 255;
-            const char* tex = seen ? layer->tex : layer->texUnseen;
-            gDPPipeSync(POLY_OPA_DISP++);
-            gDPSetTextureLUT(POLY_OPA_DISP++, G_TT_NONE);
-            gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);
-            gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
-            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, bright, bright, bright, pauseCtx->alpha);
-            gDPLoadTextureBlock_4b(POLY_OPA_DISP++, tex, G_IM_FMT_I, 96, 85, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                                   G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
-            DahMaps_TexQuad(gfxCtx, &POLY_OPA_DISP, l, t, r, b, 96, 85);
+    if (CHECK_DUNGEON_ITEM(DUNGEON_MAP, mi)) {
+        DahMaps_DrawSheet(gfxCtx, outline->tex, 255, pauseCtx->alpha, l, t, r, b);
+    }
+    for (s32 i = 0; i < DAH_PAUSE_LAYER_COUNT; i++) {
+        const DahPauseLayer* layer = &sDahPauseLayers[i];
+        if (layer->mapIndex != mi || layer->floor != floor || !DahMaps_AreaSeen(mi, floor, layer->palette)) {
+            continue;
         }
+        u8 bright = (layer->palette == curPalette) ? pulseVal : 255;
+        DahMaps_DrawSheet(gfxCtx, layer->tex, bright, pauseCtx->alpha, l, t, r, b);
     }
-    CLOSE_DISPS(gfxCtx);
-    if (any) {
-        DahMaps_DrawPauseDoors(play, gfxCtx, floor);
-    }
-    return any;
+    DahMaps_DrawPauseDoors(play, gfxCtx, floor);
+    return true;
 }
 
 static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
@@ -346,20 +383,24 @@ static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
     if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1) || mi < 0 || mi >= 10 || play->sceneNum != mi) {
         return;
     }
-    if (DahMaps_ViewedFloor() != VREG(30)) {
+    s32 floor = DahMaps_ViewedFloor();
+    if (floor != VREG(30)) {
         return; // only on the floor Link is standing on
     }
+    const DahPauseLayer* layer = DahMaps_Layer(mi, floor, play->roomCtx.curRoom.num);
+    if (layer == NULL) {
+        return;
+    }
     Player* player = GET_PLAYER(play);
-    const f32* xf = sDahPauseXf[mi];
-    f32 u = xf[0] * player->actor.world.pos.x + xf[1];
-    f32 v = xf[2] * player->actor.world.pos.z + xf[3];
+    f32 u = layer->xf[0] * player->actor.world.pos.x + layer->xf[1];
+    f32 v = layer->xf[2] * player->actor.world.pos.z + layer->xf[3];
     f32 l, t, r, b;
     DahMaps_MapRect(pauseCtx, &l, &t, &r, &b);
     f32 x = l + (r - l) * u / 96.0f;
     f32 y = t + (b - t) * v / 85.0f;
     f32 sx = Math_SinS(player->actor.shape.rot.y), sz = Math_CosS(player->actor.shape.rot.y);
-    f32 dx = xf[0] * sx * (r - l) / 96.0f;
-    f32 dy = xf[2] * sz * (b - t) / 85.0f;
+    f32 dx = layer->xf[0] * sx * (r - l) / 96.0f;
+    f32 dy = layer->xf[2] * sz * (b - t) / 85.0f;
     OPEN_DISPS(gfxCtx);
     DahMaps_DrawArrow(gfxCtx, &POLY_OPA_DISP, x, y, dx, dy, 3.5f, pauseCtx->alpha);
     CLOSE_DISPS(gfxCtx);
