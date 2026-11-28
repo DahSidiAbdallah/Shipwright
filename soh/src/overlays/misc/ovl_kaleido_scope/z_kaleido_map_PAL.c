@@ -697,7 +697,12 @@ void KaleidoScope_DrawWorldMap(PlayState* play, GraphicsContext* gfxCtx) {
         gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[172], 4, 0);
 
         gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
-        gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 100, 255, 255, pauseCtx->alpha);
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+            // Dah: stronger, pulsing gold highlight for the region Link is in
+            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 200 + (pointPulsePrimColor[2] / 5), 40, pauseCtx->alpha);
+        } else {
+            gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 100, 255, 255, pauseCtx->alpha);
+        }
 
         gDPLoadTextureBlock_4b(POLY_OPA_DISP++, areaBoxTexs[((void)0, (gSaveContext.worldMapArea))], G_IM_FMT_IA,
                                areaBoxWidths[((void)0, (gSaveContext.worldMapArea))],

@@ -698,10 +698,28 @@ void Minimap_DrawCompassIcons(PlayState* play) {
             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
         }
-        Matrix_Scale(0.4f, 0.4f, 0.4f, MTXMODE_APPLY);
-        Matrix_RotateX(-1.6f, MTXMODE_APPLY);
         tempX = ((0x7FFF - player->actor.shape.rot.y) / 0x400) *
                 (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+            // Dah: bigger gold arrow with a dark outline so it stays readable over the illustrated minimap
+            Matrix_Push();
+            Matrix_Scale(0.78f, 0.78f, 0.78f, MTXMODE_APPLY);
+            Matrix_RotateX(-1.6f, MTXMODE_APPLY);
+            Matrix_RotateY(tempX / 10.0f, MTXMODE_APPLY);
+            gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+            gDPSetPrimColor(OVERLAY_DISP++, 0, 0xFF, 15, 10, 0, 255);
+            gSPDisplayList(OVERLAY_DISP++, gCompassArrowDL);
+            Matrix_Pop();
+            Matrix_Scale(0.58f, 0.58f, 0.58f, MTXMODE_APPLY);
+            if (!CVarGetInteger(CVAR_COSMETIC("HUD.MinimapPosition.Changed"), 0)) {
+                currentPositionColor.r = 255;
+                currentPositionColor.g = 215;
+                currentPositionColor.b = 40;
+            }
+        } else {
+            Matrix_Scale(0.4f, 0.4f, 0.4f, MTXMODE_APPLY);
+        }
+        Matrix_RotateX(-1.6f, MTXMODE_APPLY);
         Matrix_RotateY(tempX / 10.0f, MTXMODE_APPLY);
         gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 
