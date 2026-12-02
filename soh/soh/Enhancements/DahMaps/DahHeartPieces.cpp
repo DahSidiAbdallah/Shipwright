@@ -193,7 +193,18 @@ extern "C" void DahMaps_GetHeartPieces(s32 region, s32* got, s32* total) {
             continue;
         }
         (*total)++;
-        if (DahMaps_IsCollected(p.check)) {
+        // The unmodified game keeps these two in different flags than the randomizer does.
+        bool collected;
+        if (p.rc == RC_HF_DEKU_SCRUB_GROTTO && !IS_RANDO) {
+            collected = Flags_GetItemGetInf(ITEMGETINF_DEKU_SCRUB_HEART_PIECE);
+        } else if (p.rc == RC_LH_CHILD_FISHING && !IS_RANDO) {
+            collected = (HIGH_SCORE(HS_FISHING) & HS_FISH_PRIZE_CHILD) != 0;
+        } else if (p.check.type == SPOILER_CHK_RANDOMIZER_INF) {
+            collected = Flags_GetRandomizerInf((RandomizerInf)p.check.flag);
+        } else {
+            collected = DahMaps_IsCollected(p.check);
+        }
+        if (collected) {
             (*got)++;
         }
     }
