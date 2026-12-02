@@ -19,6 +19,8 @@ def collision(sc):
     n, = take('I'); o += n * 8
     n, = take('i'); o += n * 6
     n, = take('i'); W = [take('hhhhhi') for _ in range(n)]
+    if sc == 'bdan':      # Jabu-Jabu's entrance room has an ankle-deep water zone with no water to be seen in game
+        W = [w for w in W if (w[5] >> 13) & 0x3F != 0]
     tri = V[np.stack([P[:, 1] & 0x1FFF, P[:, 2] & 0x1FFF, P[:, 3]], 1)]
     ny = P[:, 5].astype(np.int16) / 32767.0
     ftype = (S[P[:, 0], 1] >> 13) & 0x1F   # surfaceType.data[0] is stored second

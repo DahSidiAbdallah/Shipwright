@@ -1,4 +1,5 @@
-// Dah: Piece of Heart counts per map region, using the randomizer's vanilla location table.
+// Dah: Piece of Heart and Gold Skulltula counts per map region, using the randomizer's vanilla location table.
+// Outdoors, only what the current Link (child or adult) can get in the unmodified game is counted.
 #include "soh/Enhancements/randomizer/static_data.h"
 #include "soh/OTRGlobals.h"
 #include <vector>
@@ -69,7 +70,97 @@ static bool DahMaps_IsCollected(const Rando::SpoilerCollectionCheck& c) {
     }
 }
 
+// Outdoor collectibles that only one age can get; everything else counts for both.
+static bool DahMaps_OtherAgeOnly(int rc) {
+    bool childOnly = false, adultOnly = false;
+    switch (rc) {
+        case RC_ZD_CHEST:
+        case RC_MARKET_BOMBCHU_BOWLING_SECOND_PRIZE:
+        case RC_MARKET_LOST_DOG:
+        case RC_MARKET_TREASURE_CHEST_GAME_REWARD:
+        case RC_LW_SKULL_KID:
+        case RC_LW_OCARINA_MEMORY_GAME:
+        case RC_LH_CHILD_FISHING:
+        case RC_ZR_FROGS_IN_THE_RAIN:
+        case RC_ZR_FROGS_OCARINA_GAME:
+        case RC_GC_POT_FREESTANDING_POH:
+        case RC_GRAVEYARD_DAMPE_GRAVEDIGGING_TOUR:
+        case RC_LLR_FREESTANDING_POH:
+        case RC_KF_GS_KNOW_IT_ALL_HOUSE:
+        case RC_KF_GS_BEAN_PATCH:
+        case RC_LW_GS_BEAN_PATCH_NEAR_BRIDGE:
+        case RC_LW_GS_BEAN_PATCH_NEAR_THEATER:
+        case RC_DMT_GS_BEAN_PATCH:
+        case RC_COLOSSUS_GS_BEAN_PATCH:
+        case RC_LH_GS_BEAN_PATCH:
+        case RC_LH_GS_LAB_WALL:
+        case RC_LH_GS_SMALL_ISLAND:
+        case RC_GV_GS_BEAN_PATCH:
+        case RC_GV_GS_SMALL_BRIDGE:
+        case RC_DMC_GS_BEAN_PATCH:
+        case RC_DMC_GS_CRATE:
+        case RC_GRAVEYARD_GS_BEAN_PATCH:
+        case RC_GRAVEYARD_GS_WALL:
+        case RC_KAK_GS_HOUSE_UNDER_CONSTRUCTION:
+        case RC_KAK_GS_SKULLTULA_HOUSE:
+        case RC_KAK_GS_GUARDS_HOUSE:
+        case RC_KAK_GS_TREE:
+        case RC_KAK_GS_WATCHTOWER:
+        case RC_ZF_GS_TREE:
+        case RC_ZF_GS_ABOVE_THE_LOG:
+        case RC_GC_GS_BOULDER_MAZE:
+        case RC_MARKET_GS_GUARD_HOUSE:
+        case RC_HC_GS_TREE:
+        case RC_HC_GS_STORMS_GROTTO:
+        case RC_LLR_GS_TREE:
+        case RC_LLR_GS_RAIN_SHED:
+        case RC_LLR_GS_HOUSE_WINDOW:
+        case RC_LLR_GS_BACK_WALL:
+        case RC_ZR_GS_TREE:
+        case RC_ZR_GS_LADDER:
+            childOnly = true;
+            break;
+        case RC_COLOSSUS_FREESTANDING_POH:
+        case RC_ZF_ICEBERG_FREESTANDING_POH:
+        case RC_ZF_BOTTOM_FREESTANDING_POH:
+        case RC_LH_FREESTANDING_POH:
+        case RC_GF_CHEST:
+        case RC_GF_HBA_1000_POINTS:
+        case RC_KAK_MAN_ON_ROOF:
+        case RC_GRAVEYARD_FREESTANDING_POH:
+        case RC_GRAVEYARD_DAMPE_RACE_FREESTANDING_POH:
+        case RC_DMC_VOLCANO_FREESTANDING_POH:
+        case RC_KF_GS_HOUSE_OF_TWINS:
+        case RC_LW_GS_ABOVE_THEATER:
+        case RC_SFM_GS:
+        case RC_COLOSSUS_GS_TREE:
+        case RC_COLOSSUS_GS_HILL:
+        case RC_LH_GS_TREE:
+        case RC_LH_GS_LAB_CRATE:
+        case RC_GV_GS_BEHIND_TENT:
+        case RC_GV_GS_PILLAR:
+        case RC_KAK_GS_ABOVE_IMPAS_HOUSE:
+        case RC_ZF_GS_HIDDEN_CAVE:
+        case RC_GC_GS_CENTER_PLATFORM:
+        case RC_ZD_GS_FROZEN_WATERFALL:
+        case RC_DMT_GS_ABOVE_DODONGOS_CAVERN:
+        case RC_DMT_GS_FALLING_ROCKS_PATH:
+        case RC_ZR_GS_NEAR_RAISED_GROTTOS:
+        case RC_ZR_GS_ABOVE_BRIDGE:
+        case RC_GF_GS_TOP_FLOOR:
+        case RC_GF_HBA_RANGE_GS:
+        case RC_WASTELAND_GS:
+        case RC_OGC_GS:
+            adultOnly = true;
+            break;
+        default:
+            break;
+    }
+    return gSaveContext.linkAge == LINK_AGE_CHILD ? adultOnly : childOnly;
+}
+
 struct DahHeartPiece {
+    s32 rc;
     s32 region;
     Rando::SpoilerCollectionCheck check;
 };
@@ -81,12 +172,13 @@ static std::vector<DahHeartPiece>& DahMaps_HeartPieceList() {
         built = true;
         for (int rc = 0; rc < RC_MAX; rc++) {
             Rando::Location* loc = Rando::StaticData::GetLocation((RandomizerCheck)rc);
-            if (loc == nullptr || loc->GetVanillaItem() != RG_PIECE_OF_HEART || loc->GetQuest() == RCQUEST_MQ) {
+            if (loc == nullptr || (loc->GetVanillaItem() != RG_PIECE_OF_HEART && loc->GetVanillaItem() != RG_TREASURE_GAME_HEART) ||
+                loc->GetQuest() == RCQUEST_MQ) {
                 continue;
             }
             s32 region = DahMaps_AreaToRegion(loc->GetArea());
             if (region >= 0) {
-                list.push_back({ region, loc->GetCollectionCheck() });
+                list.push_back({ rc, region, loc->GetCollectionCheck() });
             }
         }
     }
@@ -97,7 +189,7 @@ extern "C" void DahMaps_GetHeartPieces(s32 region, s32* got, s32* total) {
     *got = 0;
     *total = 0;
     for (const DahHeartPiece& p : DahMaps_HeartPieceList()) {
-        if (p.region != region) {
+        if (p.region != region || DahMaps_OtherAgeOnly(p.rc)) {
             continue;
         }
         (*total)++;
@@ -105,4 +197,23 @@ extern "C" void DahMaps_GetHeartPieces(s32 region, s32* got, s32* total) {
             (*got)++;
         }
     }
+}
+
+// Bits of this region's Gold Skulltula flags that the current Link cannot get.
+extern "C" u32 DahMaps_GetOtherAgeSkulls(s32 region) {
+    u32 bits = 0;
+    for (int rc = 0; rc < RC_MAX; rc++) {
+        if (!DahMaps_OtherAgeOnly(rc)) {
+            continue;
+        }
+        Rando::Location* loc = Rando::StaticData::GetLocation((RandomizerCheck)rc);
+        if (loc == nullptr) {
+            continue;
+        }
+        Rando::SpoilerCollectionCheck c = loc->GetCollectionCheck();
+        if (c.type == SPOILER_CHK_GOLD_SKULLTULA && c.scene == region) {
+            bits |= c.flag;
+        }
+    }
+    return bits;
 }

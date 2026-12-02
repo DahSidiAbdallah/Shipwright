@@ -6,6 +6,7 @@
 extern u8 gAreaGsFlags[];
 extern const char* digitTextures[];
 void DahMaps_GetHeartPieces(s32 gsIndex, s32* got, s32* total);
+u32 DahMaps_GetOtherAgeSkulls(s32 gsIndex);
 
 static s32 DahMaps_PopCount(u32 v) {
     s32 c = 0;
@@ -64,6 +65,40 @@ static void DahMaps_DrawArrow(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, 
     gDPPipeSync((*gfx)++);
     gDPSetPrimColor((*gfx)++, 0, 0, 255, 225, 40, alpha);
     gSP1Triangle((*gfx)++, 3, 4, 5, 0);
+    gDPPipeSync((*gfx)++);
+}
+
+// The same arrow picture the corner minimap uses, turned to face (dx, dy). Falls back to the plain triangle.
+static void DahMaps_DrawArrowIcon(GraphicsContext* gfxCtx, Gfx** gfx, f32 x, f32 y, f32 dx, f32 dy, f32 half, u8 alpha) {
+    static const char tex[] = "__OTR__dah/icons/player_arrow";
+    if (!ResourceMgr_FileExists(tex)) {
+        DahMaps_DrawArrow(gfxCtx, gfx, x, y, dx, dy, 3.5f, alpha);
+        return;
+    }
+    f32 len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.0001f) {
+        dx = 0.0f;
+        dy = 1.0f;
+    } else {
+        dx /= len;
+        dy /= len;
+    }
+    f32 rx = dy, ry = -dx; // right-hand side of the facing direction
+    Vtx* v = Graph_Alloc(gfxCtx, 4 * sizeof(Vtx));
+    f32 cx[4] = { -1, 1, -1, 1 }, cy[4] = { 1, 1, -1, -1 };
+    for (s32 i = 0; i < 4; i++) {
+        DahMaps_SetVtx(&v[i], x + (cx[i] * rx + cy[i] * dx) * half, y + (cx[i] * ry + cy[i] * dy) * half,
+                       (cx[i] > 0) ? (16 << 5) : 0, (cy[i] > 0) ? 0 : (16 << 5));
+    }
+    gDPPipeSync((*gfx)++);
+    gDPSetTextureLUT((*gfx)++, G_TT_NONE);
+    gDPSetTextureFilter((*gfx)++, G_TF_BILERP);
+    gDPSetCombineMode((*gfx)++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    gDPSetPrimColor((*gfx)++, 0, 0, 255, 255, 255, alpha);
+    gDPLoadTextureBlock((*gfx)++, tex, G_IM_FMT_RGBA, G_IM_SIZ_32b, 16, 16, 0, G_TX_NOMIRROR | G_TX_CLAMP,
+                        G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    gSPVertex((*gfx)++, v, 4, 0);
+    gSP1Quadrangle((*gfx)++, 0, 2, 3, 1, 0);
     gDPPipeSync((*gfx)++);
 }
 
@@ -136,9 +171,12 @@ void DahMaps_DrawAreaCounters(GraphicsContext* gfxCtx, Gfx** gfx, s32 gsIndex, f
         return;
     }
     if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
-        s32 total = DahMaps_PopCount(gAreaGsFlags[gsIndex]);
-        s32 got = DahMaps_PopCount(GET_GS_FLAGS(gsIndex) & gAreaGsFlags[gsIndex]);
-        DahMaps_DrawIconCounter(gfxCtx, gfx, gQuestIconGoldSkulltulaTex, x, top, got, total, alpha);
+        u32 mine = gAreaGsFlags[gsIndex] & ~DahMaps_GetOtherAgeSkulls(gsIndex);
+        s32 total = DahMaps_PopCount(mine);
+        s32 got = DahMaps_PopCount(GET_GS_FLAGS(gsIndex) & mine);
+        if (total > 0) {
+            DahMaps_DrawIconCounter(gfxCtx, gfx, gQuestIconGoldSkulltulaTex, x, top, got, total, alpha);
+        }
     }
     if (CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
         s32 got = 0, total = 0;
@@ -165,6 +203,45 @@ static void DahMaps_MapRect(PauseContext* pauseCtx, f32* l, f32* t, f32* r, f32*
     *t = pauseCtx->mapPageVtx[60].v.ob[1];
     *r = pauseCtx->mapPageVtx[65].v.ob[0];
     *b = pauseCtx->mapPageVtx[62].v.ob[1];
+}
+
+// ---- Zoom (display only): A cycles 1x / 2x / 3x on the dungeon floor page, the right stick moves the view. ----
+static f32 sDahZoom = 1.0f, sDahCenU = 48.0f, sDahCenV = 42.5f;
+static s32 sDahZoomFloor = -1;
+
+static void DahMaps_View(f32* u0, f32* v0, f32* w, f32* h) {
+    *w = 96.0f / sDahZoom;
+    *h = 85.0f / sDahZoom;
+    *u0 = CLAMP(sDahCenU - *w * 0.5f, 0.0f, 96.0f - *w);
+    *v0 = CLAMP(sDahCenV - *h * 0.5f, 0.0f, 85.0f - *h);
+}
+
+static void DahMaps_UpdateZoom(PlayState* play, s32 floor) {
+    Input* input = &play->state.input[0];
+    if (floor != sDahZoomFloor) {
+        sDahZoomFloor = floor;
+        sDahZoom = 1.0f;
+        sDahCenU = 48.0f;
+        sDahCenV = 42.5f;
+    }
+    if (CHECK_BTN_ALL(input->press.button, BTN_A)) {
+        sDahZoom = (sDahZoom >= 3.0f) ? 1.0f : sDahZoom + 1.0f;
+        if (sDahZoom == 1.0f) {
+            sDahCenU = 48.0f;
+            sDahCenV = 42.5f;
+        }
+    }
+    if (sDahZoom > 1.0f) {
+        f32 sx = input->cur.right_stick_x, sy = input->cur.right_stick_y;
+        if (fabsf(sx) > 15.0f || fabsf(sy) > 15.0f) {
+            sDahCenU += sx * 0.012f / sDahZoom * 3.0f;
+            sDahCenV -= sy * 0.012f / sDahZoom * 3.0f;
+        }
+        f32 u0, v0, w, h;
+        DahMaps_View(&u0, &v0, &w, &h);
+        sDahCenU = u0 + w * 0.5f;
+        sDahCenV = v0 + h * 0.5f;
+    }
 }
 
 // Solid rectangle centred on (x, y): half-size "along" in direction (ax, ay), "across" at right angles to it.
@@ -229,7 +306,9 @@ static void DahMaps_DrawPauseDoors(PlayState* play, GraphicsContext* gfxCtx, s32
     }
     f32 l, t, r, b;
     DahMaps_MapRect(pauseCtx, &l, &t, &r, &b);
-    f32 unitX = (r - l) / 96.0f, unitY = (b - t) / 85.0f; // page units per map pixel (unitY is negative)
+    f32 vu0, vv0, vw, vh;
+    DahMaps_View(&vu0, &vv0, &vw, &vh);
+    f32 unitX = (r - l) / vw, unitY = (b - t) / vh; // page units per map pixel (unitY is negative)
     u8 a = pauseCtx->alpha;
     DahDoor doors[DAH_MAX_DOORS];
     s32 count = DahMaps_CollectDoors(play, mi, doors);
@@ -297,7 +376,10 @@ static void DahMaps_DrawPauseDoors(PlayState* play, GraphicsContext* gfxCtx, s32
         }
         ax /= len;
         ay /= len;
-        f32 x = l + unitX * u, y = t + unitY * v;
+        if (u < vu0 + 0.5f || u > vu0 + vw - 0.5f || v < vv0 + 0.5f || v > vv0 + vh - 0.5f) {
+            continue; // outside the zoomed view
+        }
+        f32 x = l + unitX * (u - vu0), y = t + unitY * (v - vv0);
         f32 along = width * 0.5f * unitX;
         DahDoorState state = DahMaps_DoorState(play, mi, door);
         u8 cr, cg, cb;
@@ -321,6 +403,8 @@ static void DahMaps_DrawPauseDoors(PlayState* play, GraphicsContext* gfxCtx, s32
 // One full-size floor-map texture (a 96x85 picture stored at a higher resolution).
 static void DahMaps_DrawSheet(GraphicsContext* gfxCtx, const char* tex, u8 bright, u8 alpha, f32 l, f32 t, f32 r,
                               f32 b) {
+    f32 vu0, vv0, vw, vh;
+    DahMaps_View(&vu0, &vv0, &vw, &vh);
     OPEN_DISPS(gfxCtx);
     gDPPipeSync(POLY_OPA_DISP++);
     gDPSetTextureLUT(POLY_OPA_DISP++, G_TT_NONE);
@@ -329,7 +413,17 @@ static void DahMaps_DrawSheet(GraphicsContext* gfxCtx, const char* tex, u8 brigh
     gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, bright, bright, bright, alpha);
     gDPLoadTextureBlock_4b(POLY_OPA_DISP++, tex, G_IM_FMT_I, 96, 85, 0, G_TX_NOMIRROR | G_TX_CLAMP,
                            G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
-    DahMaps_TexQuad(gfxCtx, &POLY_OPA_DISP, l, t, r, b, 96, 85);
+    {
+        Vtx* v = Graph_Alloc(gfxCtx, 4 * sizeof(Vtx));
+        s16 s0 = (s16)(vu0 * 32.0f), s1 = (s16)((vu0 + vw) * 32.0f);
+        s16 t0 = (s16)(vv0 * 32.0f), t1 = (s16)((vv0 + vh) * 32.0f);
+        DahMaps_SetVtx(&v[0], l, t, s0, t0);
+        DahMaps_SetVtx(&v[1], r, t, s1, t0);
+        DahMaps_SetVtx(&v[2], l, b, s0, t1);
+        DahMaps_SetVtx(&v[3], r, b, s1, t1);
+        gSPVertex(POLY_OPA_DISP++, v, 4, 0);
+        gSP1Quadrangle(POLY_OPA_DISP++, 0, 2, 3, 1, 0);
+    }
     CLOSE_DISPS(gfxCtx);
 }
 
@@ -353,6 +447,7 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
     if (outline == NULL || !ResourceMgr_FileExists(outline->tex)) {
         return false;
     }
+    DahMaps_UpdateZoom(play, floor);
     bool onLinksFloor = (play->sceneNum == mi) && (floor == VREG(30));
     s32 curRoom = play->roomCtx.curRoom.num;
     s32 curPalette = (onLinksFloor && curRoom >= 0 && curRoom < 32) ? gMapData->roomPalette[mi][curRoom] : -1;
@@ -396,13 +491,18 @@ static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
     f32 v = layer->xf[2] * player->actor.world.pos.z + layer->xf[3];
     f32 l, t, r, b;
     DahMaps_MapRect(pauseCtx, &l, &t, &r, &b);
-    f32 x = l + (r - l) * u / 96.0f;
-    f32 y = t + (b - t) * v / 85.0f;
+    f32 vu0, vv0, vw, vh;
+    DahMaps_View(&vu0, &vv0, &vw, &vh);
+    if (u < vu0 || u > vu0 + vw || v < vv0 || v > vv0 + vh) {
+        return; // Link is outside the zoomed view
+    }
+    f32 x = l + (r - l) * (u - vu0) / vw;
+    f32 y = t + (b - t) * (v - vv0) / vh;
     f32 sx = Math_SinS(player->actor.shape.rot.y), sz = Math_CosS(player->actor.shape.rot.y);
-    f32 dx = layer->xf[0] * sx * (r - l) / 96.0f;
-    f32 dy = layer->xf[2] * sz * (b - t) / 85.0f;
+    f32 dx = layer->xf[0] * sx * (r - l) / vw;
+    f32 dy = layer->xf[2] * sz * (b - t) / vh;
     OPEN_DISPS(gfxCtx);
-    DahMaps_DrawArrow(gfxCtx, &POLY_OPA_DISP, x, y, dx, dy, 3.5f, pauseCtx->alpha);
+    DahMaps_DrawArrowIcon(gfxCtx, &POLY_OPA_DISP, x, y, dx, dy, 5.0f, pauseCtx->alpha);
     CLOSE_DISPS(gfxCtx);
 }
 

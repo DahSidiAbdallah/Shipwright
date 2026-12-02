@@ -840,12 +840,15 @@ static void DahMinimap_DrawDoors(PlayState* play, s32 mapIndex, s32 left, s32 to
         f32 along = CLAMP(width * 0.5f, 1.5f, 5.0f);
         u8 r, g, b;
         DahMaps_DoorColor(DahMaps_DoorState(play, mapIndex, door), &r, &g, &b);
+        // a door on another level than Link (e.g. a high ledge) is drawn faint and thin, so it does not look reachable
+        bool otherLevel = play->sceneNum == mapIndex && fabsf(GET_PLAYER(play)->actor.world.pos.y - door->pos.y) > 80.0f;
+        u8 markAlpha = otherLevel ? interfaceCtx->minimapAlpha / 3 : interfaceCtx->minimapAlpha;
         gDPPipeSync(OVERLAY_DISP++);
-        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 20, 12, 4, interfaceCtx->minimapAlpha);
-        DahMinimap_Bar(play, x, y, tx, ty, along + 0.75f, 1.75f);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 20, 12, 4, markAlpha);
+        DahMinimap_Bar(play, x, y, tx, ty, along + 0.75f, otherLevel ? 1.0f : 1.75f);
         gDPPipeSync(OVERLAY_DISP++);
-        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, r, g, b, interfaceCtx->minimapAlpha);
-        DahMinimap_Bar(play, x, y, tx, ty, along, 1.0f);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, r, g, b, markAlpha);
+        DahMinimap_Bar(play, x, y, tx, ty, along, otherLevel ? 0.5f : 1.0f);
     }
     gDPPipeSync(OVERLAY_DISP++);
     CLOSE_DISPS(play->state.gfxCtx);

@@ -59,7 +59,9 @@ HAZ = {  # base, highlight
 }
 HAZKIND = {'ddan': 'lava', 'HIDAN': 'lava', 'spot17': 'lava', 'spot18': 'lava', 'spot16': 'lava', 'ganon_tou': 'lava',
            'HAKAdanCH': 'poison'}
-def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=None, rooms=None, hrange=None, deep_fill=False, exposure=1.08, shape=None, repair=False):
+import os
+SHADE = os.environ.get('DAH_SHADE', '0') == '1'
+def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=None, rooms=None, hrange=None, deep_fill=False, exposure=1.08, shape=None, repair=False, raw=False):
     """meshes: room meshes to colour from. region: pixels this layer may use. Returns (image, silhouette)."""
     Z = S * SS
     load_hd(meshes)
@@ -96,6 +98,10 @@ def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=N
         # water shows where the ground (floor or scenery) is under its surface
         ground = np.where(has, zf, np.where(cov > 0, zb, -1e9))
         w = box & (ground > -1e8) & (ground < ys - 4)
+        if sc == 'bdan' and room == 14:      # a flat, ankle-deep pool: the whole rectangle is water in game
+            w = box
+            ground = np.where(w, ys - 10, ground)
+            zf = np.where(w, ys - 10, zf); has = has | w      # also no ledge lines across the water
         if band is None or rooms is None: pass
         water |= w; depth[w] = np.maximum(depth[w], ys - ground[w])
     mask |= water & near
@@ -132,6 +138,33 @@ def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=N
     smooth = ndi.median_filter(np.where(mask, zz, -1e4), size=3)
     drop = ((ndi.maximum_filter(smooth, 3) - smooth) > 40) & mask & ndi.binary_erosion(mask, iterations=2)
     col = col * np.where(ndi.binary_dilation(drop, iterations=max(SS // 2, 1)) & mask, 0.5, 1.0)[..., None]
+    if SHADE and mask.any():
+        # light from the top-left: slopes facing it are brighter, the ground below a raised edge sits in its shadow
+        zmin = np.nanmin(np.where(mask, zz, np.nan))
+        zs = ndi.gaussian_filter(np.where(mask, zz, zmin), 0.6 * SS)
+        gy, gx = np.gradient(zs)
+        steep = np.hypot(gx, gy)
+        gentle = (steep < 30.0 * SS) & mask
+        slope = np.clip(-(gx + gy) / (1.2 * SS * 6.0), -1, 1) * np.clip(steep / (0.25 * SS), 0, 1)
+        col = col * np.where(gentle, 1.0 + 0.45 * slope, 1.0)[..., None]
+        # long soft shadow cast down-right from every raised edge, deeper for bigger drops
+        reach = int(5 * SS)
+        shade = np.zeros(mask.shape, np.float32)
+        for t in range(1, reach + 1):
+            sh = np.roll(np.roll(zs, t, 0), t, 1)
+            drop = np.clip((sh - zs - 40) / 160.0, 0, 1)
+            shade = np.maximum(shade, drop * (1.0 - (t - 1) / reach) ** 1.3)
+        shade = ndi.gaussian_filter(shade, 0.6 * SS) * mask
+        col = col * (1.0 - 0.55 * shade[..., None])
+        # dark line right at the foot of a drop, bright lip on the raised side
+        edge = ((ndi.maximum_filter(zs, 3) - zs) > 40) & mask
+        lip = ((zs - ndi.minimum_filter(zs, 3)) > 40) & mask
+        col = col * np.where(edge, 0.72, 1.0)[..., None]
+        col = np.clip(col + 0.16 * lip[..., None], 0, 1)
+        # height tint: low ground cooler and darker, high ground warmer and lighter
+        lo2, hi2 = (hrange if hrange else (np.percentile(zz[mask], 2), np.percentile(zz[mask], 98)))
+        hn2 = np.clip((zs - lo2) / max(hi2 - lo2, 150), 0, 1)[..., None]
+        col = np.clip(col * (0.86 + 0.20 * hn2) * (np.array([0.94, 0.98, 1.06]) * (1 - hn2) + np.array([1.05, 1.0, 0.93]) * hn2), 0, 1)
     col = np.where((low & ~water)[..., None], col * 0.6, col)
     if water.any():
         deep = np.clip(depth / 250, 0, 1)[..., None]
@@ -147,6 +180,7 @@ def render(sc, meshes, col_data, xf, W, H, S, SS, band=None, clip=None, region=N
             base, hot = (np.array(v) for v in HAZ[HAZKIND.get(sc, 'spikes')])
             t = np.clip(noise(mask.shape, 2.2 * SS, 11) * 0.5 + 0.2, 0, 1)[..., None]
             col = np.where(h[..., None], base * (1 - t) + hot * t, col)
+    if raw: return col, mask, water
     alpha = mask.astype(np.float32)
     if clip is not None: alpha *= clip
     inside = ndi.binary_erosion(alpha > .5, iterations=SS)

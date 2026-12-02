@@ -3,7 +3,7 @@ import json, os, time, sys, struct
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
-import gen, art, scene, paint
+import gen, art, scene, paint, owmap
 from icons import player_arrow, entry_arrow, chest, boss
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 OUT = os.environ.get('DAH_OUT', '/home/claude/maps/out'); os.makedirs(OUT, exist_ok=True)
@@ -124,6 +124,12 @@ if 'dmm' in what:
             om, line = vanilla_minimap(nm)
             if (om | line).sum() < 4: continue          # blank entries stay as the original
             rs = sorted({r for r, _ in prs}); r = prs[0][0]
+            # a room is drawn on the floors where the original pause map draws it, not on every level it reaches
+            pal_mi = D['sRoomPalette'][mi]
+            shown = [(r_, f_) for r_, f_ in prs if r_ in list(D['sPaletteRoom'][mi][f_][:D['sMaxPaletteCount'][mi]])]
+            if mi == 3 and nm.endswith('Room9MinimapTex') and shown and len(shown) < len(prs):   # Forest Temple's long hall: B1 only
+                print('   corner map', mi, nm, 'floors', sorted({f_ for _, f_ in prs}), '->', sorted({f_ for _, f_ in shown}))
+                prs = shown
             band = (min(fl[f][0] for _, f in prs), max(fl[f][1] for _, f in prs)); G = dmm_xf(mi, s)
             ms = [mesh(rp[r])]; shape = paint.upshape(om)
             full = wall_lines(line, om)
@@ -144,12 +150,27 @@ if 'owm' in what:
     names = owm_names(); bounds = {}
     base = {20: 2, 21: 6, 22: 9, 23: 12}
     for i, nm in enumerate(names):
-        bi = base.get(i, i); sc = OW[bi]; rp = room_paths(sc)
-        ms = [mesh(p) for p in rp]
+        bi = base.get(i, i); sc = OW[bi]
+        ms = [mesh(p) for p in room_paths(sc)]
         w, h = D['sOwMinimapWidth'][bi], D['sOwMinimapHeight'][bi]
-        van = vanilla_i4('textures/map_grand_static/' + nm, w, h, ia=True)
-        clip = np.clip(blur(up(blur(van.astype(np.float32), 1.5) > 0.08, 8), 1.6) * 2 - 0.5, 0, 1)
-        im, _ = art.render(sc, ms, scene.collision(sc), owm_xf(bi), w, h, 4, 2, region=clip > 0.5, exposure=0.92)
+        img = owmap.original(ARC.read('textures/map_grand_static/' + nm), w, h)
+        cd = scene.collision(sc)
+        if i not in owmap.BLANK:
+            if i == 21: cd = dict(cd, water=[])          # drained: show the lake bed, water only where drawn
+            col, mask, water = art.render(sc, ms, cd, owm_xf(bi), w, h, owmap.OUTS, 2, exposure=0.92, raw=True)
+        def stock(kind, shape, cd=cd, ms=ms, sc=sc):
+            return owmap.stock(kind, shape, paint.base_tile(ms, cd['floor'], shape))
+        extra = {'castle': owmap.ganon_castle(ms, owm_xf(bi), w, h)} if i == 19 else {}
+        if i == 0:      # Hyrule Field: the real ranch in its ring, and the real drawbridge over the castle moat
+            from dl import walk, Mesh
+            rm = [mesh(p) for p in room_paths('spot20')]; art.load_hd(rm)
+            bm = Mesh(); walk(ARC, 'objects/object_spot00_objects/gHyruleFieldCastleDrawbridgeDL', bm, False)
+            bm.Pa = np.array(bm.P, np.float32); bm.UVa = np.array(bm.UV, np.float32)
+            bm.Ca = np.array(bm.C, np.float32) / 255; art.load_hd([bm])
+            extra = {'ranch': owmap.lon_lon_ranch(rm),
+                     'bridge': owmap.drawbridge(bm) + ((0.0, 880.0), owm_xf(bi))}
+            extra['height'] = art.poly_height(cd['floor'], owm_xf(bi), w, h, owmap.S)
+        im = owmap.blank(i, img) if i in owmap.BLANK else owmap.draw(i, img, col, mask, water, stock, **extra)
         tex('alt/textures/map_grand_static/' + nm, panel(im), w, h, 7)
         if i < 20:
             T = np.concatenate([m.Pa[m.ny > 0.5] for m in ms if len(m.P)])
