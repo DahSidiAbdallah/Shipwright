@@ -777,7 +777,7 @@ static void DahMinimap_Bar(PlayState* play, f32 x, f32 y, f32 tx, f32 ty, f32 al
 static void DahMinimap_DrawDoors(PlayState* play, s32 mapIndex, s32 left, s32 top) {
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
     if (mapIndex < 0 || mapIndex >= 10 || play->sceneNum != mapIndex ||
-        !CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) || !CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 1) ||
+        !CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 0) || !CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 0) ||
         !ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
         return;
     }
@@ -949,7 +949,7 @@ void Minimap_DrawCompassIcons(PlayState* play) {
             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
         }
-        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 0) && ResourceMgr_FileExists(sDahPlayerArrowTex)) {
             // Dah: modern, normal-sized player arrow
             DahMinimap_DrawIcon(play, sDahPlayerArrowTex, player->actor.shape.rot.y, 4.5f);
         } else {
@@ -1006,7 +1006,7 @@ void Minimap_DrawCompassIcons(PlayState* play) {
             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
         }
-        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 0) && ResourceMgr_FileExists(sDahEntryArrowTex)) {
             // Dah: modern red marker for where you entered
             DahMinimap_DrawIcon(play, sDahEntryArrowTex, (s16)(0x7FFF - sPlayerInitialDirection * 0x400), 3.5f);
         } else {
@@ -1078,7 +1078,7 @@ void Minimap_Draw(PlayState* play) {
                         u8 mirrorMode =
                             CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? G_TX_MIRROR : G_TX_NOMIRROR;
                         // Dah: show illustrated (HD raw) minimaps in their own colours instead of a flat tint
-                        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) &&
+                        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 0) &&
                             ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
                             gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
                             gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, interfaceCtx->minimapAlpha);
@@ -1171,7 +1171,7 @@ void Minimap_Draw(PlayState* play) {
                                     interfaceCtx->minimapAlpha);
 
                     // Dah: show illustrated (HD raw) minimaps in their own colours instead of a flat tint
-                    if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) &&
+                    if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 0) &&
                         ResourceMgr_TexIsRaw(interfaceCtx->mapSegmentName[0])) {
                         gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, interfaceCtx->minimapAlpha);
                     }

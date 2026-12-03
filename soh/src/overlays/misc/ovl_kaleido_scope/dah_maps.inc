@@ -170,7 +170,7 @@ void DahMaps_DrawAreaCounters(GraphicsContext* gfxCtx, Gfx** gfx, s32 gsIndex, f
     if (gsIndex < 0 || gsIndex > 21) {
         return;
     }
-    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1)) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 0)) {
         u32 mine = gAreaGsFlags[gsIndex] & ~DahMaps_GetOtherAgeSkulls(gsIndex);
         s32 total = DahMaps_PopCount(mine);
         s32 got = DahMaps_PopCount(GET_GS_FLAGS(gsIndex) & mine);
@@ -178,7 +178,7 @@ void DahMaps_DrawAreaCounters(GraphicsContext* gfxCtx, Gfx** gfx, s32 gsIndex, f
             DahMaps_DrawIconCounter(gfxCtx, gfx, gQuestIconGoldSkulltulaTex, x, top, got, total, alpha);
         }
     }
-    if (CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 0)) {
         s32 got = 0, total = 0;
         DahMaps_GetHeartPieces(gsIndex, &got, &total);
         if (total > 0) {
@@ -223,6 +223,12 @@ static void DahMaps_UpdateZoom(PlayState* play, s32 floor) {
         sDahZoom = 1.0f;
         sDahCenU = 48.0f;
         sDahCenV = 42.5f;
+    }
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapZoom"), 0)) {
+        sDahZoom = 1.0f;
+        sDahCenU = 48.0f;
+        sDahCenV = 42.5f;
+        return;
     }
     if (CHECK_BTN_ALL(input->press.button, BTN_A)) {
         sDahZoom = (sDahZoom >= 3.0f) ? 1.0f : sDahZoom + 1.0f;
@@ -301,7 +307,7 @@ static void DahMaps_DrawPauseDoors(PlayState* play, GraphicsContext* gfxCtx, s32
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 mi = gSaveContext.mapIndex;
     bool hasMap = CHECK_DUNGEON_ITEM(DUNGEON_MAP, mi);
-    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 1)) {
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapDoors"), 0)) {
         return;
     }
     f32 l, t, r, b;
@@ -475,7 +481,8 @@ static bool DahMaps_DrawPauseFloor(PlayState* play, GraphicsContext* gfxCtx) {
 static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 mi = gSaveContext.mapIndex;
-    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1) || mi < 0 || mi >= 10 || play->sceneNum != mi) {
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 0) || !ResourceMgr_FileExists("__OTR__dah/icons/player_arrow") ||
+        mi < 0 || mi >= 10 || play->sceneNum != mi) {
         return;
     }
     s32 floor = DahMaps_ViewedFloor();
@@ -510,7 +517,7 @@ static void DahMaps_DrawPauseArrow(PlayState* play, GraphicsContext* gfxCtx) {
 static void DahMaps_DrawWorldRegionMarker(PlayState* play, GraphicsContext* gfxCtx, f32 boxX, f32 boxTop, f32 boxW,
                                           f32 boxH) {
     PauseContext* pauseCtx = &play->pauseCtx;
-    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+    if (!CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 0)) {
         return;
     }
     static s16 bob = 0;

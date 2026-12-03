@@ -748,6 +748,35 @@ void SohMenu::AddMenuEnhancements() {
             " - Darunia\n"
             " - Gold Skulltulas"));
 
+    AddWidget(path, "Dungeon & Area Maps", WIDGET_SEPARATOR_TEXT);
+    AddWidget(path, "Illustrated Map Art", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahMapArt"))
+        .Options(CheckboxOptions().Tooltip(
+            "Shows illustrated dungeon maps from an optional map art pack (mods folder). Without the pack, the "
+            "original maps are shown."));
+    AddWidget(path, "Map Door Markers", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahMapDoors"))
+        .Options(CheckboxOptions().Tooltip(
+            "Shows door markers on dungeon maps. Doors on another height from Link look fainter. Needs the map art "
+            "pack."));
+    AddWidget(path, "Player Arrow on Maps", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahMapArrow"))
+        .Options(CheckboxOptions().Tooltip(
+            "Uses the same arrow for Link on the minimap and the pause map. Needs the map art pack."));
+    AddWidget(path, "Dungeon Pause Map Zoom", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahMapZoom"))
+        .Options(CheckboxOptions().Tooltip(
+            "Needs the map art pack. On a dungeon floor page of the pause map: press A to zoom (1x, 2x, 3x), and use the right stick to "
+            "move the view."));
+    AddWidget(path, "Map Page Skulltula Counter", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahSkullCounter"))
+        .Options(CheckboxOptions().Tooltip(
+            "Shows Gold Skulltulas collected per area for your current age on the pause map."));
+    AddWidget(path, "Map Page Heart Piece Counter", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_ENHANCEMENT("DahHeartCounter"))
+        .Options(CheckboxOptions().Tooltip(
+            "Shows Heart Pieces collected per area for your current age on the pause map."));
+
     path.sidebarName = "Items";
     AddSidebarEntry("Enhancements", path.sidebarName, 3);
     path.column = SECTION_COLUMN_1;

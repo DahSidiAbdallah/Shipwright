@@ -320,8 +320,8 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
 
     gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 255, 255, pauseCtx->alpha);
 
-    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
-        CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1)) {
+    if (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 0) ||
+        CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 0)) {
         // Dah: counters are drawn on the bottom plaque instead (see KaleidoScope_DrawInfoPanel)
     } else if (GET_GS_FLAGS(gSaveContext.mapIndex) == gAreaGsFlags[gSaveContext.mapIndex]) {
         KaleidoScope_DrawQuadTextureRGBA32(gfxCtx, gQuestIconGoldSkulltulaTex, 24, 24, 8);
@@ -370,7 +370,7 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
     }
 
     // Dah: illustrated floor maps rendered from the dungeon's own rooms (falls back to the original)
-    bool dahArt = CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 1) && !mirroredWorld &&
+    bool dahArt = CVarGetInteger(CVAR_ENHANCEMENT("DahMapArt"), 0) && !mirroredWorld &&
                   DahMaps_DrawPauseFloor(play, gfxCtx);
     if (!dahArt) {
         gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[60], 8, 0);
@@ -693,7 +693,7 @@ void KaleidoScope_DrawWorldMap(PlayState* play, GraphicsContext* gfxCtx) {
         gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[172], 4, 0);
 
         gDPSetCombineMode(POLY_OPA_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
-        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 1)) {
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DahMapArrow"), 0)) {
             // Dah: stronger, pulsing gold highlight for the region Link is in
             gDPSetPrimColor(POLY_OPA_DISP++, 0, 0, 255, 200 + (pointPulsePrimColor[2] / 5), 40, pauseCtx->alpha);
         } else {

@@ -2144,8 +2144,8 @@ void KaleidoScope_DrawInfoPanel(PlayState* play) {
     gSPDisplayList(POLY_OPA_DISP++, gRButtonIconDL);
 
     if ((pauseCtx->pageIndex == PAUSE_MAP) && sInDungeonScene && (gSaveContext.mapIndex < 10) &&
-        (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
-         CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1))) {
+        (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 0) ||
+         CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 0))) {
         // Dah: dungeon Gold Skulltula (right) and Piece of Heart (left) counters on the bottom plaque
         DahMaps_DrawAreaCounters(play->state.gfxCtx, &POLY_OPA_DISP, gSaveContext.mapIndex, 67.0f,
                                  (f32)(pauseCtx->infoPanelOffsetY - 81), -112.0f,
@@ -2210,8 +2210,8 @@ void KaleidoScope_DrawInfoPanel(PlayState* play) {
         }
 
         if ((pauseCtx->pageIndex == PAUSE_MAP) && !sInDungeonScene &&
-            (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 1) ||
-             CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 1))) {
+            (CVarGetInteger(CVAR_ENHANCEMENT("DahSkullCounter"), 0) ||
+             CVarGetInteger(CVAR_ENHANCEMENT("DahHeartCounter"), 0))) {
             // Dah: Gold Skulltula (right) and Piece of Heart (left) counters for the area under the cursor
             DahMaps_DrawAreaCounters(play->state.gfxCtx, &POLY_OPA_DISP, D_8082AE30[pauseCtx->cursorPoint[PAUSE_WORLD_MAP]],
                                      67.0f, (f32)(pauseCtx->infoPanelOffsetY - 81), -112.0f,
