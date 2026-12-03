@@ -1,6 +1,9 @@
+#include <spdlog/spdlog.h>
+
 #include "item_location.h"
+#include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "SeedContext.h"
-#include "logic.h"
+#include "rng.h"
 
 namespace Rando {
 ItemLocation::ItemLocation() : rc(RC_UNKNOWN_CHECK) {
@@ -36,6 +39,22 @@ const Text& ItemLocation::GetPlacedItemName() const {
     return StaticData::RetrieveItem(placedItem).GetName();
 }
 
+HintText ItemLocation::GetPlacedItemHintText() const {
+    if (placedItem == RG_ICE_TRAP) {
+        // item hints read as sentences, so the fake name needs its article like a real item's hint has
+        ItemOverride& itemOverride = Context::GetInstance()->overrides[rc];
+        return HintText(CustomMessage(itemOverride.GetTrickArticle() + itemOverride.GetTrickName()));
+    }
+    return GetPlacedItem().GetHint();
+}
+
+const std::string& ItemLocation::GetPlacedItemColor() const {
+    if (placedItem == RG_ICE_TRAP) {
+        return StaticData::RetrieveItem(Context::GetInstance()->overrides[rc].LooksLike()).GetColor();
+    }
+    return GetPlacedItem().GetColor();
+}
+
 RandomizerGet ItemLocation::GetPlacedRandomizerGet() const {
     return placedItem;
 }
@@ -45,8 +64,9 @@ void ItemLocation::SetPlacedItem(const RandomizerGet item) {
     SetPrice(StaticData::RetrieveItem(placedItem).GetPrice());
 }
 
-void ItemLocation::SetDelayedItem(const RandomizerGet item) {
-    delayedItem = item;
+void ItemLocation::DelayItem() {
+    delayedItem = placedItem;
+    placedItem = RG_NONE;
 }
 
 void ItemLocation::SaveDelayedItem() {
@@ -72,7 +92,7 @@ void ItemLocation::MergeAreas(std::set<RandomizerArea> newAreas) {
     }
 }
 
-std::set<RandomizerArea> ItemLocation::GetAreas() const {
+const std::set<RandomizerArea>& ItemLocation::GetAreas() const {
     return areas;
 }
 
@@ -88,7 +108,7 @@ RandomizerArea ItemLocation::GetFirstArea() const {
 RandomizerArea ItemLocation::GetRandomArea() const {
     if (areas.empty()) {
         SPDLOG_DEBUG("Attempted to get random area of location with no areas: ");
-        SPDLOG_DEBUG(Rando::StaticData::GetLocation(rc)->GetName());
+        SPDLOG_DEBUG("{}", Rando::StaticData::GetLocation(rc)->GetName());
         assert(false);
         return RA_NONE;
     } else {
@@ -121,6 +141,11 @@ void ItemLocation::SetPrice(const uint16_t price_) {
 
 bool ItemLocation::HasCustomPrice() const {
     return hasCustomPrice;
+}
+
+bool ItemLocation::CanBePurchased() const {
+    const RandomizerCheckType checkType = StaticData::GetLocation(rc)->GetRCType();
+    return checkType == RCTYPE_SHOP || checkType == RCTYPE_SCRUB || checkType == RCTYPE_MERCHANT;
 }
 
 void ItemLocation::SetCustomPrice(const uint16_t price_) {

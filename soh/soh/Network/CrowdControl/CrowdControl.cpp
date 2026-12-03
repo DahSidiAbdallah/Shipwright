@@ -1,47 +1,162 @@
-#include "CrowdControl.h"
-#include "CrowdControlTypes.h"
-#include <libultraship/bridge.h>
-#include <libultraship/libultraship.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
-#include <spdlog/fmt/fmt.h>
+#include <libultraship/bridge/consolevariablebridge.h>
+
+#include "CrowdControl.h"
+#include "CrowdControlTypes.h"
 #include "soh/ShipInit.hpp"
 
 extern "C" {
 #include <z64.h>
 #include "variables.h"
-#include "functions.h"
-#include "macros.h"
 extern PlayState* gPlayState;
 }
 
 void CrowdControl::Enable() {
     Network::Enable(CVarGetString(CVAR_REMOTE_CROWD_CONTROL("Host"), "127.0.0.1"),
                     CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Port"), 43384));
+    ShipInit::Init(CVAR_REMOTE_CROWD_CONTROL("Enabled"));
 }
 
-void CrowdControl::OnConnected() {
-    ccThreadProcess = std::thread(&CrowdControl::ProcessActiveEffects, this);
+void CrowdControl::Disable() {
+    // Joins the network thread, so after this only the game thread touches CC state
+    Network::Disable();
+
+    ClearPayloadQueues();
+
+    // Timed effects stop ticking once disabled, so undo them rather than leaving them stuck on. Removal can be
+    // refused (e.g. during a textbox or cutscene), so they're moved to a pending list that the frame hook keeps
+    // retrying until each one is actually removed. They're kept apart from activeEffects so re-enabling doesn't
+    // resume them against the new CC session.
+    for (auto& effect : activeEffects) {
+        effectsPendingRemoval.push_back(std::move(effect));
+    }
+    activeEffects.clear();
+    SPDLOG_INFO("[CrowdControl] Disabled, removing {} timed effect(s)", effectsPendingRemoval.size());
+    ProcessPendingRemovals();
+
+    ShipInit::Init(CVAR_REMOTE_CROWD_CONTROL("Enabled"));
 }
 
-void CrowdControl::OnDisconnected() {
-    ccThreadProcess.join();
+// Returns true once the effect no longer needs removing (removed, or can never be removed). Returns false when
+// removal is only temporarily refused (gameplay paused, textbox, cutscene, no save loaded), so the caller should
+// retry later. Ignoring that result would drop the effect while its state stays applied for good.
+bool CrowdControl::TryRemoveEffect(Effect* effect) {
+    auto* removable = dynamic_cast<RemovableGameInteractionEffect*>(effect->giEffect.get());
+    if (removable == nullptr) {
+        return true;
+    }
+
+    GameInteractionEffectQueryResult result = GameInteractor::RemoveEffect(*removable);
+    if (result == GameInteractionEffectQueryResult::TemporarilyNotPossible) {
+        return false;
+    }
+    if (result != GameInteractionEffectQueryResult::Possible) {
+        SPDLOG_WARN("[CrowdControl] Timed effect {} could not be removed", effect->id);
+    }
+    return true;
 }
 
+void CrowdControl::ProcessPendingRemovals() {
+    auto it = effectsPendingRemoval.begin();
+    while (it != effectsPendingRemoval.end()) {
+        if (TryRemoveEffect(it->get())) {
+            it = effectsPendingRemoval.erase(it);
+        } else {
+            it++;
+        }
+    }
+}
+
+bool CrowdControl::NeedsFrameUpdate() {
+    return isEnabled || !effectsPendingRemoval.empty();
+}
+
+// Only cleared on a manual disable. Connection hiccups keep both queues, so effects already received still run
+// and any status updates emitted while disconnected are sent once the connection comes back.
+void CrowdControl::ClearPayloadQueues() {
+    {
+        std::lock_guard<std::mutex> lock(incomingPayloadQueueMutex);
+        std::queue<nlohmann::json>().swap(incomingPayloadQueue);
+    }
+    {
+        std::lock_guard<std::mutex> lock(outgoingPayloadQueueMutex);
+        std::queue<nlohmann::json>().swap(outgoingPayloadQueue);
+    }
+}
+
+// Effects touch game state (spawning actors, inventory, player), so they must only ever run on the game
+// thread. The network thread queues incoming payloads here, and they're executed in OnGameFrameUpdate.
 void CrowdControl::OnIncomingJson(nlohmann::json payload) {
-    Effect* incomingEffect = ParseMessage(payload);
+    // Version requests don't touch game state, so answer them right away instead of queuing them as effects
+    if (payload.contains("type") && payload["type"].is_number_integer() &&
+        payload["type"].get<int>() == ResponseType::Version) {
+        SendVersion(payload.value("id", 0u));
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(incomingPayloadQueueMutex);
+    incomingPayloadQueue.push(payload);
+}
+
+// Announce our version on every connection instead of waiting to be asked. The pack does request it when the
+// connection opens, but that request can be lost if it arrives before the pack has finished registering this
+// client, and it isn't retried. An unsolicited response with id 0 is accepted all the same.
+void CrowdControl::OnConnected() {
+    SendVersion(0);
+}
+
+void CrowdControl::OnGameFrameUpdate() {
+    // Effects left over from a disable are retried every frame until they've all been removed.
+    ProcessPendingRemovals();
+
+    if (!isEnabled) {
+        return;
+    }
+
+    // Copy all queued payloads while holding the lock, then process them after releasing
+    std::queue<nlohmann::json> payloadsToProcess;
+    {
+        std::lock_guard<std::mutex> lock(incomingPayloadQueueMutex);
+        payloadsToProcess.swap(incomingPayloadQueue);
+    }
+
+    while (!payloadsToProcess.empty()) {
+        try {
+            ProcessIncomingPayload(payloadsToProcess.front());
+        } catch (const std::exception& e) {
+            SPDLOG_ERROR("[CrowdControl] Exception handling incoming JSON: {}", e.what());
+        } catch (...) { SPDLOG_ERROR("[CrowdControl] Unknown exception handling incoming JSON"); }
+        payloadsToProcess.pop();
+    }
+
+    // Timed effects are ticked once per second. Advance by exactly one second so frame timing doesn't make
+    // effects run longer than CC's overlay timer, but resync if we've fallen far behind (e.g. a long stall)
+    // instead of firing a burst of catch-up ticks.
+    auto now = std::chrono::steady_clock::now();
+    if (now - lastActiveEffectsTick >= std::chrono::seconds(1)) {
+        lastActiveEffectsTick += std::chrono::seconds(1);
+        if (now - lastActiveEffectsTick >= std::chrono::seconds(1)) {
+            lastActiveEffectsTick = now;
+        }
+        ProcessActiveEffects();
+    }
+}
+
+void CrowdControl::ProcessIncomingPayload(nlohmann::json payload) {
+    std::unique_ptr<Effect> incomingEffect = ParseMessage(payload);
     if (!incomingEffect) {
         return;
     }
 
     // If effect is not a timed effect, execute and return result.
     if (!incomingEffect->timeRemaining) {
-        EffectResult result = CrowdControl::ExecuteEffect(incomingEffect);
+        EffectResult result = CrowdControl::ExecuteEffect(incomingEffect.get());
         EmitMessage(incomingEffect->id, incomingEffect->timeRemaining, result);
     } else {
         // If another timed effect is already active that conflicts with the incoming effect.
         bool isConflictingEffectActive = false;
-        for (Effect* effect : activeEffects) {
+        for (const auto& effect : activeEffects) {
             if (effect != incomingEffect && effect->category == incomingEffect->category &&
                 effect->id < incomingEffect->id) {
                 isConflictingEffectActive = true;
@@ -52,73 +167,84 @@ void CrowdControl::OnIncomingJson(nlohmann::json payload) {
 
         if (!isConflictingEffectActive) {
             // Check if effect can be applied, if it can't, let CC know.
-            EffectResult result = CrowdControl::CanApplyEffect(incomingEffect);
+            EffectResult result = CrowdControl::CanApplyEffect(incomingEffect.get());
             if (result == EffectResult::Retry || result == EffectResult::Failure) {
                 EmitMessage(incomingEffect->id, incomingEffect->timeRemaining, result);
                 return;
             }
 
-            activeEffectsMutex.lock();
-            activeEffects.push_back(incomingEffect);
-            activeEffectsMutex.unlock();
+            activeEffects.push_back(std::move(incomingEffect));
         }
     }
 }
 
 void CrowdControl::ProcessActiveEffects() {
-    while (isEnabled) {
-        // We only want to send events when status changes, on start we send Success.
-        // If it fails at some point, we send Pause, and when it starts to succeed again we send Success.
-        // CC uses this to pause the timer on the overlay.
-        activeEffectsMutex.lock();
-        auto it = activeEffects.begin();
+    // We only want to send events when status changes, on start we send Success.
+    // If it fails at some point, we send Pause, and when it starts to succeed again we send Success.
+    // CC uses this to pause the timer on the overlay.
+    auto it = activeEffects.begin();
 
-        while (it != activeEffects.end()) {
-            Effect* effect = *it;
-            EffectResult result = CrowdControl::ExecuteEffect(effect);
+    while (it != activeEffects.end()) {
+        Effect* effect = it->get();
+        EffectResult result = CrowdControl::ExecuteEffect(effect);
 
-            if (result == EffectResult::Success) {
-                // If time remaining has reached 0, we have finished the effect.
-                if (effect->timeRemaining <= 0) {
-                    it = activeEffects.erase(std::remove(activeEffects.begin(), activeEffects.end(), effect),
-                                             activeEffects.end());
-                    GameInteractor::RemoveEffect(
-                        *dynamic_cast<RemovableGameInteractionEffect*>(effect->giEffect.get()));
-                    delete effect;
+        if (result == EffectResult::Success) {
+            // If time remaining has reached 0, we have finished the effect.
+            // If removal is temporarily refused, keep it and retry on the next tick.
+            if (effect->timeRemaining <= 0) {
+                if (TryRemoveEffect(effect)) {
+                    it = activeEffects.erase(it);
                 } else {
-                    // If we have a success after previously being paused, tell CC to resume timer.
-                    if (effect->isPaused) {
-                        effect->isPaused = false;
-                        EmitMessage(effect->id, effect->timeRemaining, EffectResult::Resumed);
-                        // If not paused before, subtract time from the timer and send a Success event if
-                        // the result is different from the last time this was ran.
-                        // Timed events are put on a thread that runs once per second.
-                    } else {
-                        effect->timeRemaining -= 1000;
-                        if (result != effect->lastExecutionResult) {
-                            effect->lastExecutionResult = result;
-                            EmitMessage(effect->id, effect->timeRemaining, EffectResult::Success);
-                        }
-                    }
                     it++;
                 }
-            } else { // Timed effects only do Success or Retry
-                if (!effect->isPaused && effect->timeRemaining > 0) {
-                    effect->isPaused = true;
-                    EmitMessage(effect->id, effect->timeRemaining, EffectResult::Paused);
+            } else {
+                // If we have a success after previously being paused, tell CC to resume timer.
+                if (effect->isPaused) {
+                    effect->isPaused = false;
+                    EmitMessage(effect->id, effect->timeRemaining, EffectResult::Resumed);
+                    // If not paused before, subtract time from the timer and send a Success event if
+                    // the result is different from the last time this was ran.
+                    // Timed events are ticked once per second.
+                } else {
+                    effect->timeRemaining -= 1000;
+                    if (result != effect->lastExecutionResult) {
+                        effect->lastExecutionResult = result;
+                        EmitMessage(effect->id, effect->timeRemaining, EffectResult::Success);
+                    }
                 }
                 it++;
             }
+        } else { // Timed effects only do Success or Retry
+            if (!effect->isPaused && effect->timeRemaining > 0) {
+                effect->isPaused = true;
+                EmitMessage(effect->id, effect->timeRemaining, EffectResult::Paused);
+            }
+            it++;
         }
+    }
+}
 
-        activeEffectsMutex.unlock();
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+void CrowdControl::ProcessOutgoingPackets() {
+    // Copy all queued payloads while holding the lock, then send them after releasing
+    std::queue<nlohmann::json> payloadsToSend;
+    {
+        std::lock_guard<std::mutex> lock(outgoingPayloadQueueMutex);
+        payloadsToSend.swap(outgoingPayloadQueue);
     }
 
-    SPDLOG_TRACE("[CrowdControl] Ending Process thread...");
+    while (!payloadsToSend.empty()) {
+        SendJsonToRemote(payloadsToSend.front());
+        payloadsToSend.pop();
+    }
 }
 
 void CrowdControl::EmitMessage(uint32_t eventId, long timeRemaining, EffectResult status) {
+    // Queued even while disconnected, so CC catches up on effect status after a connection hiccup.
+    // A manual disable clears the queue.
+    if (!isEnabled) {
+        return;
+    }
+
     nlohmann::json payload;
 
     payload["id"] = eventId;
@@ -128,10 +254,34 @@ void CrowdControl::EmitMessage(uint32_t eventId, long timeRemaining, EffectResul
 
     SPDLOG_INFO("[CrowdControl] Sending payload:\n{}", payload.dump());
 
-    SendJsonToRemote(payload);
+    // Queue the payload to be sent on the network thread
+    std::lock_guard<std::mutex> lock(outgoingPayloadQueueMutex);
+    outgoingPayloadQueue.push(payload);
+}
+
+// Reports this build to CC so the pack can require a minimum version. Team and commit hash tell forks apart.
+// The client only reads "version", extra fields are ignored by older clients.
+void CrowdControl::SendVersion(uint32_t id) {
+    nlohmann::json payload;
+
+    payload["id"] = id;
+    payload["type"] = ResponseType::Version;
+    payload["version"] = std::to_string(gBuildVersionMajor) + "." + std::to_string(gBuildVersionMinor) + "." +
+                         std::to_string(gBuildVersionPatch);
+    payload["team"] = std::string((const char*)gBuildTeam);
+    payload["commit"] = std::string(gGitCommitHash);
+
+    SPDLOG_INFO("[CrowdControl] Sending version:\n{}", payload.dump());
+
+    std::lock_guard<std::mutex> lock(outgoingPayloadQueueMutex);
+    outgoingPayloadQueue.push(payload);
 }
 
 CrowdControl::EffectResult CrowdControl::ExecuteEffect(Effect* effect) {
+    if (!GameInteractor::IsPlayerInControl()) {
+        return EffectResult::Retry;
+    }
+
     GameInteractionEffectQueryResult giResult;
     if (effect->category == kEffectCatSpawnEnemy) {
         giResult = GameInteractor::RawAction::SpawnEnemyWithOffset(effect->spawnParams[0], effect->spawnParams[1],
@@ -149,6 +299,10 @@ CrowdControl::EffectResult CrowdControl::ExecuteEffect(Effect* effect) {
 /// Checks if effect can be applied -- should not be used to check for spawn enemy effects.
 CrowdControl::EffectResult CrowdControl::CanApplyEffect(Effect* effect) {
     assert(effect->category != kEffectCatSpawnEnemy || effect->category != kEffectCatSpawnActor);
+    if (!GameInteractor::IsPlayerInControl()) {
+        return EffectResult::Retry;
+    }
+
     GameInteractionEffectQueryResult giResult = GameInteractor::CanApplyEffect(*effect->giEffect.get());
 
     return TranslateGiEnum(giResult);
@@ -168,7 +322,7 @@ CrowdControl::EffectResult CrowdControl::TranslateGiEnum(GameInteractionEffectQu
     return result;
 }
 
-CrowdControl::Effect* CrowdControl::ParseMessage(nlohmann::json dataReceived) {
+std::unique_ptr<CrowdControl::Effect> CrowdControl::ParseMessage(nlohmann::json dataReceived) {
     if (!dataReceived.contains("id") || !dataReceived.contains("type")) {
         SPDLOG_ERROR("[CrowdControl] Invalid payload received:\n{}", dataReceived.dump());
         return nullptr;
@@ -176,13 +330,16 @@ CrowdControl::Effect* CrowdControl::ParseMessage(nlohmann::json dataReceived) {
 
     SPDLOG_INFO("[CrowdControl] Received payload:\n{}", dataReceived.dump());
 
-    if (!dataReceived.contains("code")) {
+    // "parameters" is intentionally not required: most effects (spawn enemies, teleports, status
+    // effects, etc.) carry no parameters. Its absence is handled safely below, and any type error
+    // is caught by the guard in CrowdControl::OnGameFrameUpdate.
+    if (!dataReceived.contains("code") || !dataReceived.contains("viewer")) {
         // This seems to happen when the CC session ends
-        SPDLOG_ERROR("[CrowdControl] Payload does not contain code, ignoring.");
+        SPDLOG_ERROR("[CrowdControl] Payload does not contain code or viewer, ignoring.");
         return nullptr;
     }
 
-    Effect* effect = new Effect();
+    auto effect = std::make_unique<Effect>();
     effect->lastExecutionResult = EffectResult::Initiate;
     effect->id = dataReceived["id"];
     effect->viewerName = dataReceived["viewer"];
@@ -194,9 +351,15 @@ CrowdControl::Effect* CrowdControl::ParseMessage(nlohmann::json dataReceived) {
         receivedParameter = dataReceived["parameters"][0];
     }
 
+    auto it = effectStringToEnum.find(effectName);
+    if (it == effectStringToEnum.end()) {
+        SPDLOG_ERROR("[CrowdControl] Unknown effect code: {}", effectName);
+        return nullptr;
+    }
+
     // Assign GameInteractionEffect + values to CC effect.
     // Categories are mostly used for checking for conflicting timed effects.
-    switch (effectStringToEnum[effectName]) {
+    switch (it->second) {
 
         // Spawn Enemies and Objects
         case kEffectSpawnCuccoStorm:
@@ -268,6 +431,9 @@ CrowdControl::Effect* CrowdControl::ParseMessage(nlohmann::json dataReceived) {
             break;
         case kEffectSpawnWolfos:
             effect->spawnParams[0] = ACTOR_EN_WF;
+            // Match EnEncount1 wolfos spawner (0xFF00): high byte must be 0xFF so EnWf_Init does not treat
+            // switchFlag 0; Flags_GetSwitch(play, 0) is true in many scenes and would instantly kill the actor.
+            effect->spawnParams[1] = (0xFF << 8) | 0x00; // normal Wolfos; high byte 0xFF = no switch (vanilla encount)
             effect->category = kEffectCatSpawnEnemy;
             break;
         case kEffectSpawnWallmaster:
@@ -664,13 +830,10 @@ CrowdControl::Effect* CrowdControl::ParseMessage(nlohmann::json dataReceived) {
     return effect;
 }
 
-void RegisterCrowdControlHooks() {
-    COND_VB_SHOULD(VB_SHOULD_LOAD_BG_IMAGE, CVarGetInteger(CVAR_REMOTE_CROWD_CONTROL("Enabled"), 0), {
-        int32_t* camId = va_arg(args, int*);
-        if (*camId == -1) {
-            *should = false;
-        }
-    });
+static void RegisterCrowdControl() {
+    // Stays registered after a disable until any leftover timed effects have been removed
+    COND_HOOK(OnGameFrameUpdate, CrowdControl::Instance != nullptr && CrowdControl::Instance->NeedsFrameUpdate(),
+              []() { CrowdControl::Instance->OnGameFrameUpdate(); });
 }
 
-static RegisterShipInitFunc initFunc(RegisterCrowdControlHooks, { CVAR_REMOTE_CROWD_CONTROL("Enabled") });
+static RegisterShipInitFunc initFunc(RegisterCrowdControl, { CVAR_REMOTE_CROWD_CONTROL("Enabled") });
